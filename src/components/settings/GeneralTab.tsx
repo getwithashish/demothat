@@ -1,4 +1,5 @@
 import { useEditorStore } from '../../store/editorStore'
+import { useStudioV2Store } from '../../store/slices/studioV2Slice'
 import { Switch } from '../ui/switch'
 import { Section } from '../ui/section'
 import { ToggleRow } from '../ui/toggle-row'
@@ -7,6 +8,8 @@ import { Moon, Sun } from 'tabler-icons-react'
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons'
 import { PanelHeader } from '../editor/PanelHeader'
 import { useShallow } from 'zustand/react/shallow'
+import { useState, useEffect } from 'react'
+import { START_MODE_SETTINGS_KEY, HIDE_STUDIO_SETTINGS_KEY } from '../../../shared/virtual-studio-types'
 
 const AUTO_SAVE_INTERVALS = [
   { value: '15', label: 'Every 15 seconds' },
@@ -16,6 +19,33 @@ const AUTO_SAVE_INTERVALS = [
 ]
 
 export function GeneralTab() {
+  const { featureFlags, dispatch: dispatchStudio } = useStudioV2Store()
+  const [startMode, setStartMode] = useState<string>('edit')
+  const [hideStudio, setHideStudio] = useState<boolean>(false)
+
+  useEffect(() => {
+    void window.electronAPI.getSetting(START_MODE_SETTINGS_KEY).then((v) => {
+      if (typeof v === 'string') setStartMode(v)
+    })
+    void window.electronAPI.getSetting(HIDE_STUDIO_SETTINGS_KEY).then((v) => {
+      if (typeof v === 'boolean') setHideStudio(v)
+    })
+  }, [])
+
+  const handleStartModeChange = (val: string) => {
+    setStartMode(val)
+    window.electronAPI.setSetting(START_MODE_SETTINGS_KEY, val)
+  }
+
+  const handleHideStudioChange = (val: boolean) => {
+    setHideStudio(val)
+    window.electronAPI.setSetting(HIDE_STUDIO_SETTINGS_KEY, val)
+  }
+
+  const handleRerunSetup = () => {
+    void dispatchStudio({ type: 'setup/reset' })
+  }
+
   const { mode, toggleMode, autoSaveEnabled, autoSaveIntervalSec, setAutoSaveEnabled, setAutoSaveIntervalSec } =
     useEditorStore(
       useShallow((state) => ({
@@ -79,6 +109,50 @@ export function GeneralTab() {
             </div>
           </div>
         </Section>
+
+        {featureFlags.virtualStudioV2 && (
+          <Section label="Virtual Studio">
+            <div className="space-y-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-ui text-fg">Default Start Mode</div>
+                  <p className="text-sm text-muted">Which workspace opens when DemoThat starts.</p>
+                </div>
+                <Select value={startMode} onValueChange={handleStartModeChange}>
+                  <SelectTrigger variant="minimal" className="w-[140px]" aria-label="Default start mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    <SelectItem value="dock">Dock (Record)</SelectItem>
+                    <SelectItem value="edit">Editor</SelectItem>
+                    <SelectItem value="studio">Studio</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <ToggleRow
+                id="hide-studio-toggle"
+                label="Hide Studio workspace"
+                description="Hides Studio controls from the header and Dock (for edit-only users)."
+                checked={hideStudio}
+                onCheckedChange={handleHideStudioChange}
+              />
+
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <div className="min-w-0">
+                  <div className="text-ui text-fg">Driver Setup</div>
+                  <p className="text-sm text-muted">Re-run the initial 3-step setup walkthrough.</p>
+                </div>
+                <button
+                  onClick={handleRerunSetup}
+                  className="rounded-ctl border border-line bg-ctl px-3 py-1.5 text-xs font-medium text-fg hover:bg-ctl-hover transition-colors"
+                >
+                  Reset setup
+                </button>
+              </div>
+            </div>
+          </Section>
+        )}
       </div>
     </div>
   )

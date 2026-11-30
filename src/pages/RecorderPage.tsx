@@ -19,6 +19,7 @@ import {
   Presentation,
   PresentationOff,
   InfoCircle,
+  Broadcast,
 } from 'tabler-icons-react'
 import { Button } from '../components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
@@ -566,6 +567,17 @@ export function RecorderPage() {
     }
   }
 
+  const handleOpenStudio = async () => {
+    if (isRecording || actionInProgressRef.current !== 'none') return
+    try {
+      if (window.electronAPI?.studioV2) {
+        await window.electronAPI.studioV2.openStudioWindow()
+      }
+    } catch (error) {
+      console.error('[Recorder] Failed to open Virtual Studio:', error)
+    }
+  }
+
   const handleOpenProject = async () => {
     if (isRecording || actionInProgressRef.current !== 'none') return
     try {
@@ -892,6 +904,16 @@ export function RecorderPage() {
                   size="icon"
                 >
                   <Folders size={ICON_SIZE} strokeWidth={ICON_STROKE} />
+                </Button>
+                <Button
+                  onClick={handleOpenStudio}
+                  title="Virtual Studio"
+                  disabled={isInitializing || isBusy || isRecording}
+                  variant="secondary"
+                  size="icon"
+                  className="text-accent hover:text-accent"
+                >
+                  <Broadcast size={ICON_SIZE} strokeWidth={ICON_STROKE} />
                 </Button>
               </div>
               <div className="w-8 h-10 flex items-center justify-center">

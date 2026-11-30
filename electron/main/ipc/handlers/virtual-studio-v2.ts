@@ -21,6 +21,7 @@ import { loopbackPreviewServer } from '../../features/virtual-studio/loopback-pr
 import { mediaIngest } from '../../features/virtual-studio/media-ingest'
 import { checkVirtualDrivers, installVirtualDrivers, detectSetupSteps } from '../../features/virtual-studio/driver-setup'
 import { getHudWindow, resizeHudWindow } from '../../windows/hud-window'
+import { createEditorWindowForStudio } from '../../windows/editor-window'
 import {
   type FeatureFlags,
   FEATURE_FLAGS_SETTINGS_KEY,
@@ -76,6 +77,13 @@ export function registerVirtualStudioV2Handlers(): void {
         fallbackNotice: true,
       })
     }
+  })
+
+  // ─── Studio Window Lifecycle ──────────────────────────────────────────
+
+  ipcMain.handle('studio-v2:open-studio-window', () => {
+    studioStore.dispatch({ type: 'ui/set-mode', mode: 'studio' })
+    createEditorWindowForStudio()
   })
 
   // ─── State ───────────────────────────────────────────────────────────────

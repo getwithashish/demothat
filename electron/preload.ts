@@ -903,6 +903,7 @@ export const electronAPI = {
     locateMedia: (recordingId: string): Promise<Recording | null> =>
       ipcRenderer.invoke('studio-v2:locate-media', recordingId),
     startStudioRecording: (): Promise<void> => ipcRenderer.invoke('studio-v2:start-recording'),
+    openStudioWindow: (): Promise<void> => ipcRenderer.invoke('studio-v2:open-studio-window'),
     setHudExpanded: (expanded: boolean, heightPx?: number): Promise<void> =>
       ipcRenderer.invoke('studio-v2:set-hud-expanded', expanded, heightPx),
     checkDrivers: (): Promise<DriverAuditStatus> => ipcRenderer.invoke('studio-v2:check-drivers'),

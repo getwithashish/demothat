@@ -37,6 +37,9 @@ import { useAIToolDispatcher } from '../components/ai/useAIToolDispatcher'
 import { EdCommandPalette } from '../features/ed/palette/EdCommandPalette'
 import { EdSidebar } from '../features/ed/sidebar/EdSidebar'
 import { VirtualStudioHeaderPill, virtualStudioStreamer } from '../features/virtual-studio'
+import { useStudioV2Store } from '../store/slices/studioV2Slice'
+import { StudioWorkspace } from '../features/virtual-studio/v2/workspace/StudioWorkspace'
+import { SegmentedControl } from '../components/ui/segmented-control'
 import { usePageLifecycle } from '../hooks/usePageLifecycle'
 
 export function EditorPage() {
@@ -96,6 +99,8 @@ export function EditorPage() {
       ? `${formatTime(duration, true)} · ${videoDimensions.width}\u00d7${videoDimensions.height}`
       : null
   const { undo, redo } = useEditorStore.temporal.getState()
+  const { state: studioState, featureFlags, dispatch: dispatchStudio } = useStudioV2Store()
+  const isStudioMode = Boolean(featureFlags.virtualStudioV2 && studioState.ui.mode === 'studio')
   const {
     isExporting,
     progress: exportProgress,
@@ -623,7 +628,20 @@ export function EditorPage() {
         onClick={handleOpenExport}
         disabled={duration <= 0 && !isOperationRunning}
       />,
-      <VirtualStudioHeaderPill key="virtual-studio" />,
+      featureFlags.virtualStudioV2 ? (
+        <SegmentedControl<'edit' | 'studio'>
+          key="workspace-mode"
+          size="sm"
+          value={studioState.ui.mode}
+          onChange={(mode) => void dispatchStudio({ type: 'ui/set-mode', mode })}
+          options={[
+            { value: 'edit', label: 'Edit' },
+            { value: 'studio', label: 'Studio' },
+          ]}
+        />
+      ) : (
+        <VirtualStudioHeaderPill key="virtual-studio" />
+      ),
       <Button
         key="ask-ed"
         id="ed-command-trigger-btn"
@@ -676,7 +694,12 @@ export function EditorPage() {
           actions={renderHeaderActions()}
         />
 
-        <div className={cn('flex flex-1 overflow-hidden', isPreviewFullScreen && 'h-full w-full')}>
+        {/* Studio Workspace (kept mounted to preserve live streaming and clock) */}
+        {featureFlags.virtualStudioV2 && (
+          <StudioWorkspace className={cn(!isStudioMode && 'hidden')} />
+        )}
+
+        <div className={cn('flex flex-1 overflow-hidden', (isPreviewFullScreen || isStudioMode) && 'hidden')}>
           <div
             className={cn('flex-shrink-0 overflow-hidden bg-panel', isPreviewFullScreen && 'hidden')}
             style={isPreviewFullScreen ? undefined : { width: sidebarWidth }}

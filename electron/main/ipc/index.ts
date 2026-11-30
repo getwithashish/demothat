@@ -16,6 +16,7 @@ import * as settingsHandlers from './handlers/settings'
 import * as shellHandlers from './handlers/shell'
 import * as aiHandlers from './handlers/ai'
 import * as virtualStudioHandlers from './handlers/virtual-studio'
+import { registerVirtualStudioV2Handlers } from './handlers/virtual-studio-v2'
 import { instrumentIpcMain } from './instrument'
 
 export function registerIpcHandlers() {
@@ -185,6 +186,7 @@ export function registerIpcHandlers() {
 
   // Virtual Camera & Microphone Studio
   virtualStudioHandlers.registerVirtualStudioHandlers()
+  registerVirtualStudioV2Handlers()
 
   log.info('[IPC] All IPC channels and handlers successfully registered.')
 }

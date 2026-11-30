@@ -20,6 +20,20 @@ import type {
   TrayQuickAction,
   VirtualStudioActionResult,
 } from '../shared/virtual-camera-types'
+import type {
+  StudioState,
+  StudioAction,
+  StudioStateDiff,
+  StudioClockSnapshot,
+  StudioMicLevel,
+  DriverAuditStatus,
+  DriverInstallResult,
+  StudioSetupState,
+  StudioSetupStep,
+  Recording,
+  MediaIngestResult,
+} from '../shared/virtual-studio-types'
+import type { FeatureFlags } from '../shared/feature-flags'
 
 /**
  * Publishing shapes come straight from the vendored contract, so the renderer cannot
@@ -857,6 +871,47 @@ export const electronAPI = {
     showHud: (): void => ipcRenderer.send('virtual-studio:show-hud'),
     hideHud: (): void => ipcRenderer.send('virtual-studio:hide-hud'),
     toggleHud: (): void => ipcRenderer.send('virtual-studio:toggle-hud'),
+  },
+  studioV2: {
+    getState: (): Promise<StudioState> => ipcRenderer.invoke('studio-v2:get-state'),
+    dispatch: (action: StudioAction): Promise<StudioState> => ipcRenderer.invoke('studio-v2:dispatch', action),
+    onStateDiff: (callback: (diff: StudioStateDiff) => void) => {
+      const listener = (_event: IpcRendererEvent, diff: StudioStateDiff) => callback(diff)
+      ipcRenderer.on('studio-v2:on-state-diff', listener)
+      return () => {
+        ipcRenderer.removeListener('studio-v2:on-state-diff', listener)
+      }
+    },
+    onClockSync: (callback: (clock: StudioClockSnapshot) => void) => {
+      const listener = (_event: IpcRendererEvent, clock: StudioClockSnapshot) => callback(clock)
+      ipcRenderer.on('studio-v2:on-clock-sync', listener)
+      return () => {
+        ipcRenderer.removeListener('studio-v2:on-clock-sync', listener)
+      }
+    },
+    onMicLevel: (callback: (meter: StudioMicLevel) => void) => {
+      const listener = (_event: IpcRendererEvent, meter: StudioMicLevel) => callback(meter)
+      ipcRenderer.on('studio-v2:on-mic-level', listener)
+      return () => {
+        ipcRenderer.removeListener('studio-v2:on-mic-level', listener)
+      }
+    },
+    getLoopbackUrls: (): Promise<{ previewUrl: string; hudUrl: string }> =>
+      ipcRenderer.invoke('studio-v2:get-loopback-urls'),
+    importMedia: (filePaths?: string[]): Promise<MediaIngestResult[]> =>
+      ipcRenderer.invoke('studio-v2:import-media', filePaths),
+    locateMedia: (recordingId: string): Promise<Recording | null> =>
+      ipcRenderer.invoke('studio-v2:locate-media', recordingId),
+    startStudioRecording: (): Promise<void> => ipcRenderer.invoke('studio-v2:start-recording'),
+    setHudExpanded: (expanded: boolean, heightPx?: number): Promise<void> =>
+      ipcRenderer.invoke('studio-v2:set-hud-expanded', expanded, heightPx),
+    checkDrivers: (): Promise<DriverAuditStatus> => ipcRenderer.invoke('studio-v2:check-drivers'),
+    installDriver: (): Promise<DriverInstallResult> => ipcRenderer.invoke('studio-v2:install-driver'),
+    verifySetupStep: (step: StudioSetupStep): Promise<StudioSetupState> =>
+      ipcRenderer.invoke('studio-v2:verify-setup-step', step),
+    getFeatureFlags: (): Promise<FeatureFlags> => ipcRenderer.invoke('studio-v2:get-feature-flags'),
+    setFeatureFlag: (key: string, value: boolean): Promise<FeatureFlags> =>
+      ipcRenderer.invoke('studio-v2:set-feature-flag', key, value),
   },
 }
 

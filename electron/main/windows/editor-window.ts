@@ -7,14 +7,16 @@ import fs from 'node:fs/promises'
 import fsSync from 'node:fs'
 import Store from 'electron-store'
 import { format as formatUrl } from 'node:url'
-import { appState } from '../state'
+import { appState, RecordingGeometry } from '../state'
 import { cleanupOrphanedRecordings } from '../features/recording-manager'
 import { checkForUpdates } from '../features/update-checker'
 import { VITE_DEV_SERVER_URL, RENDERER_DIST, PRELOAD_SCRIPT } from '../lib/constants'
 import { createEditorMenu, clearMenu } from '../features/app-menu'
 import { confirmReplaceSession, isQuitApproved } from '../features/session-guard'
 import { getWindowControlsConfig } from '../features/window-controls'
-import { RecordingGeometry } from '../state'
+import { showHudWindow } from './hud-window'
+import { virtualCameraSink } from '../features/virtual-studio/virtual-camera-sink'
+import { studioPipeline } from '../features/virtual-studio/studio-pipeline'
 
 const store = new Store() // Can be configured with schema if needed
 
@@ -83,6 +85,9 @@ function setupEditorWindow(): BrowserWindow {
   })
   win.on('minimize', () => {
     log.info('[EditorWindow] Window event: minimize')
+    if (virtualCameraSink.isActive() || studioPipeline.isStarted()) {
+      showHudWindow()
+    }
   })
   win.on('restore', () => {
     log.info('[EditorWindow] Window event: restore')
@@ -169,6 +174,16 @@ function setupEditorWindow(): BrowserWindow {
       log.info('[EditorWindow] Close already approved. Proceeding with window close.')
       return
     }
+
+    // If Virtual Studio stream is active and user didn't request app quit, keep streaming in background
+    if (virtualCameraSink.isActive() || studioPipeline.isStarted()) {
+      event.preventDefault()
+      log.info('[EditorWindow] Virtual Studio is live; hiding window to maintain stream and surfacing HUD')
+      win.hide()
+      showHudWindow()
+      return
+    }
+
     event.preventDefault()
     log.info('[EditorWindow] Prompting session guard before closing...')
     void confirmReplaceSession('close').then((proceed) => {
@@ -231,6 +246,20 @@ export function createEditorWindowForProject(): BrowserWindow {
   appState.currentEditorSessionFiles = null
   appState.editorProjectDirty = false
   return setupEditorWindow()
+}
+
+/**
+ * Creates an editor window dedicated to Virtual Studio workspace.
+ */
+export function createEditorWindowForStudio(): BrowserWindow {
+  appState.currentEditorSessionFiles = null
+  appState.editorProjectDirty = false
+  const win = setupEditorWindow()
+  win.webContents.on('did-finish-load', () => {
+    log.info('[EditorWindow] Finished loading for Studio workspace.')
+    checkForUpdates(win)
+  })
+  return win
 }
 
 export async function cleanupEditorFiles(files: {

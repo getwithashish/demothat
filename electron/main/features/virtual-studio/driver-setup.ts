@@ -2,7 +2,14 @@ import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import log from 'electron-log/main'
-import { app } from 'electron'
+import { app, systemPreferences } from 'electron'
+import type {
+  DriverAuditStatus,
+  DriverInstallResult,
+  StudioOS,
+  StudioSetupSteps,
+} from '../../../../shared/virtual-studio-types'
+import { normalizeStudioOS } from '../../../../shared/virtual-studio-utils'
 
 export interface DriverStatusResult {
   cameraDriverInstalled: boolean
@@ -10,6 +17,19 @@ export interface DriverStatusResult {
   cameraDevicePath?: string
   details?: string
 }
+
+const VIRTUAL_CAMERA_DEVICE_RE = /OBS Virtual Camera|Unity Video Capture|DemoThat|Virtual Camera/i
+const WINDOWS_VIRTUAL_AUDIO_RE = /CABLE Input|CABLE Output|VB-Audio|VoiceMeeter|Virtual Audio|DemoThat/i
+const MAC_VIRTUAL_AUDIO_RE = /BlackHole|Loopback|Soundflower|Background Music|DemoThat/i
+const MAC_SYSTEM_EXT_CAMERA_RE = /demothat|obs-studio|mac-camera-extension/i
+
+const WINDOWS_LIMITATIONS = [
+  'DemoThat does not yet bundle a native Windows DirectShow/WDM virtual driver; VirtualCameraSink and VirtualAudioSink Windows backends are not implemented yet. Third-party OBS Virtual Camera and VB-Audio Virtual Cable are detected for readiness.',
+]
+
+const MAC_LIMITATIONS = [
+  'DemoThat does not yet bundle a signed macOS CMIOExtension or CoreAudio HAL driver; VirtualCameraSink and VirtualAudioSink macOS backends are not implemented yet. OBS Virtual Camera and BlackHole/Loopback are detected if installed.',
+]
 
 const execPromise = (
   file: string,
@@ -125,19 +145,123 @@ export async function checkLinuxAudioSink(): Promise<boolean> {
   }
 }
 
+async function resolveFFmpegCommand(): Promise<string> {
+  const platformDir = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'darwin' : 'linux'
+  const binaryName =
+    process.platform === 'win32'
+      ? 'ffmpeg.exe'
+      : process.platform === 'darwin'
+        ? process.arch === 'arm64'
+          ? 'ffmpeg-arm64'
+          : 'ffmpeg-x64'
+        : 'ffmpeg'
+
+  const candidates: string[] = []
+  if (app?.isPackaged && typeof process.resourcesPath === 'string') {
+    candidates.push(path.join(process.resourcesPath, 'app.asar.unpacked', 'binaries', platformDir, binaryName))
+  }
+  if (process.env.APP_ROOT) {
+    candidates.push(path.join(process.env.APP_ROOT, 'binaries', platformDir, binaryName))
+  }
+
+  for (const candidate of candidates) {
+    try {
+      await fs.access(candidate)
+      return candidate
+    } catch {
+      // fall through
+    }
+  }
+  return 'ffmpeg'
+}
+
+function parseDshowDevices(output: string): { video: string[]; audio: string[] } {
+  const video: string[] = []
+  const audio: string[] = []
+  let section: 'video' | 'audio' | null = null
+
+  for (const line of output.split(/\r?\n/)) {
+    if (/DirectShow video devices/i.test(line)) {
+      section = 'video'
+      continue
+    }
+    if (/DirectShow audio devices/i.test(line)) {
+      section = 'audio'
+      continue
+    }
+    if (/Alternative name/i.test(line)) {
+      continue
+    }
+    const quoteMatch = line.match(/"([^"]+)"/)
+    if (!quoteMatch) continue
+    const deviceName = quoteMatch[1]
+    if (/\(video\)/i.test(line)) {
+      video.push(deviceName)
+    } else if (/\(audio\)/i.test(line)) {
+      audio.push(deviceName)
+    } else if (section === 'video') {
+      video.push(deviceName)
+    } else if (section === 'audio') {
+      audio.push(deviceName)
+    }
+  }
+
+  return { video, audio }
+}
+
+async function listWindowsDshowDevices(): Promise<{ video: string[]; audio: string[] }> {
+  const ffmpegCmd = await resolveFFmpegCommand()
+  const { stdout, stderr } = await execPromise(ffmpegCmd, [
+    '-hide_banner',
+    '-list_devices',
+    'true',
+    '-f',
+    'dshow',
+    '-i',
+    'dummy',
+  ])
+  return parseDshowDevices(`${stdout}\n${stderr}`)
+}
+
 /**
- * Checks Windows virtual camera driver registration.
+ * Checks Windows virtual camera driver registration or active DirectShow virtual cameras.
  */
 export async function checkWindowsCameraDriver(): Promise<boolean> {
   try {
-    // Query registry for DemoThat DirectShow filter CLSID or check binaries
     const clsid = '{8E28C8A0-58F3-46B9-B3A9-D95427BE82B6}'
     const { code } = await execPromise('reg', ['query', `HKCR\\CLSID\\${clsid}`])
     if (code === 0) return true
 
-    // Check 64-bit hive
     const { code: code64 } = await execPromise('reg', ['query', `HKLM\\SOFTWARE\\Classes\\CLSID\\${clsid}`])
-    return code64 === 0
+    if (code64 === 0) return true
+
+    const dshow = await listWindowsDshowDevices()
+    return dshow.video.some((name) => VIRTUAL_CAMERA_DEVICE_RE.test(name))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Checks Windows virtual microphone / virtual audio cable via DirectShow and registry.
+ */
+export async function checkWindowsAudioDriver(): Promise<boolean> {
+  try {
+    const dshow = await listWindowsDshowDevices()
+    if (dshow.audio.some((name) => WINDOWS_VIRTUAL_AUDIO_RE.test(name))) {
+      return true
+    }
+
+    const regPaths = [
+      'HKLM\\SOFTWARE\\VB-Audio',
+      'HKLM\\SOFTWARE\\WOW6432Node\\VB-Audio',
+      'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VB:VBCABLE {87459874-1231-4452-8874-785412548965}',
+    ]
+    for (const key of regPaths) {
+      const { code } = await execPromise('reg', ['query', key])
+      if (code === 0) return true
+    }
+    return false
   } catch {
     return false
   }
@@ -148,15 +272,25 @@ export async function checkWindowsCameraDriver(): Promise<boolean> {
  */
 export async function checkMacCameraDriver(): Promise<boolean> {
   try {
-    // Check CoreMediaIO Plug-Ins directory
-    const dalPath = '/Library/CoreMediaIO/Plug-Ins/DAL/DemoThatVirtualCamera.plugin'
-    try {
-      await fs.access(dalPath)
-      return true
-    } catch {
-      // Check systemextensionsctl
-      const { stdout } = await execPromise('systemextensionsctl', ['list'])
-      if (stdout.includes('demothat') || stdout.includes('DemoThat')) {
+    const dalPaths = [
+      '/Library/CoreMediaIO/Plug-Ins/DAL/DemoThatVirtualCamera.plugin',
+      '/Library/CoreMediaIO/Plug-Ins/DAL/obs-mac-virtualcam.plugin',
+    ]
+    for (const dalPath of dalPaths) {
+      try {
+        await fs.access(dalPath)
+        return true
+      } catch {
+        // continue checking other DAL plugins
+      }
+    }
+
+    const { stdout } = await execPromise('systemextensionsctl', ['list'])
+    const lines = stdout.split(/\r?\n/)
+    for (const line of lines) {
+      if (!MAC_SYSTEM_EXT_CAMERA_RE.test(line)) continue
+      if (/terminated|uninstalled/i.test(line)) continue
+      if (/activated\s+enabled/i.test(line) || !line.includes('[')) {
         return true
       }
     }
@@ -167,44 +301,177 @@ export async function checkMacCameraDriver(): Promise<boolean> {
 }
 
 /**
- * Checks driver installation status for camera and microphone on host OS.
+ * Checks macOS virtual audio driver (BlackHole, Loopback, Background Music, etc.).
  */
-export async function checkVirtualDrivers(platform: NodeJS.Platform = process.platform): Promise<DriverStatusResult> {
+export async function checkMacAudioDriver(): Promise<boolean> {
+  try {
+    const halDir = '/Library/Audio/Plug-Ins/HAL'
+    try {
+      const entries = await fs.readdir(halDir)
+      if (entries.some((entry) => MAC_VIRTUAL_AUDIO_RE.test(entry))) {
+        return true
+      }
+    } catch {
+      // fall through to explicit fs.access checks
+    }
+
+    const knownDrivers = [
+      '/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver',
+      '/Library/Audio/Plug-Ins/HAL/BlackHole16ch.driver',
+      '/Library/Audio/Plug-Ins/HAL/BlackHole.driver',
+      '/Library/Audio/Plug-Ins/HAL/Loopback.driver',
+      '/Library/Audio/Plug-Ins/HAL/Background Music.driver',
+      '/Library/Audio/Plug-Ins/HAL/DemoThatAudio.driver',
+    ]
+    for (const driverPath of knownDrivers) {
+      try {
+        await fs.access(driverPath)
+        return true
+      } catch {
+        // continue
+      }
+    }
+
+    const { stdout: spAudioOut } = await execPromise('system_profiler', ['SPAudioDataType'])
+    if (MAC_VIRTUAL_AUDIO_RE.test(spAudioOut)) {
+      return true
+    }
+
+    const ffmpegCmd = await resolveFFmpegCommand()
+    const { stdout, stderr } = await execPromise(ffmpegCmd, [
+      '-hide_banner',
+      '-f',
+      'avfoundation',
+      '-list_devices',
+      'true',
+      '-i',
+      '',
+    ])
+    const combined = `${stdout}\n${stderr}`
+    const audioSectionIndex = combined.search(/AVFoundation audio devices/i)
+    const audioSection = audioSectionIndex >= 0 ? combined.slice(audioSectionIndex) : ''
+    if (MAC_VIRTUAL_AUDIO_RE.test(audioSection)) {
+      return true
+    }
+  } catch {
+    // ignore
+  }
+  return false
+}
+
+/**
+ * Full OS-aware driver audit for Virtual Studio V2.
+ * Reports real probes only (never fakes micDriverInstalled) and documents platform limitations.
+ */
+export async function auditDrivers(platform: NodeJS.Platform = process.platform): Promise<DriverAuditStatus> {
+  const normalizedOs = normalizeStudioOS(platform)
+
   if (platform === 'linux') {
     const cam = await checkLinuxCameraDriver()
+    let cameraInstalled = cam.installed
+    const limitations: string[] = []
+    let details = cam.installed
+      ? `v4l2loopback active on ${cam.devicePath ?? '/dev/video10'}`
+      : 'v4l2loopback module not loaded'
+
+    if (cam.installed && cam.devicePath) {
+      const fsWithConstants = fs as unknown as { constants?: { R_OK?: number; W_OK?: number } }
+      const rwMode = (fsWithConstants.constants?.R_OK ?? 4) | (fsWithConstants.constants?.W_OK ?? 2)
+      try {
+        await fs.access(cam.devicePath, rwMode)
+      } catch (err: unknown) {
+        const code = err && typeof err === 'object' && 'code' in err ? (err as { code?: string }).code : undefined
+        if (code === 'EACCES' || code === 'EPERM') {
+          cameraInstalled = false
+          const msg = `Permission denied accessing ${cam.devicePath} (R_OK|W_OK required; check video group or udev rules)`
+          details = msg
+          limitations.push(msg)
+        } else if (code === 'ENOENT') {
+          cameraInstalled = false
+          const msg = `v4l2loopback device node ${cam.devicePath} was not found (ENOENT; verify video_nr device exists)`
+          details = msg
+          limitations.push(msg)
+        } else {
+          cameraInstalled = false
+          const errMessage = err instanceof Error ? err.message : String(err)
+          const reason = code ? `${code}: ${errMessage}` : errMessage || 'unknown access error'
+          const msg = `Unable to access v4l2loopback device ${cam.devicePath} (${reason})`
+          details = msg
+          limitations.push(msg)
+        }
+      }
+    }
+
     const mic = await checkLinuxAudioSink()
+    if (!mic) {
+      limitations.push('PulseAudio/PipeWire virtual mic sink (demothat_mic/demothat_source) is not active')
+    }
+
     return {
-      cameraDriverInstalled: cam.installed,
+      os: 'linux',
+      cameraDriverInstalled: cameraInstalled,
       micDriverInstalled: mic,
       cameraDevicePath: cam.devicePath,
-      details: cam.installed
-        ? `v4l2loopback active on ${cam.devicePath ?? '/dev/video10'}`
-        : 'v4l2loopback module not loaded',
+      details,
+      ...(limitations.length > 0 ? { limitations } : {}),
     }
   }
 
   if (platform === 'win32') {
-    const cam = await checkWindowsCameraDriver()
+    const [cam, mic] = await Promise.all([checkWindowsCameraDriver(), checkWindowsAudioDriver()])
     return {
+      os: 'win32',
       cameraDriverInstalled: cam,
-      micDriverInstalled: true, // Windows uses default loopback or virtual cable if configured
-      details: cam ? 'DirectShow virtual camera filter registered' : 'DirectShow filter not registered',
+      micDriverInstalled: mic,
+      details:
+        cam && mic
+          ? 'Virtual camera and virtual audio devices detected on Windows'
+          : !cam && !mic
+            ? 'No DirectShow virtual camera or virtual audio cable detected'
+            : !cam
+              ? 'Virtual camera driver not detected on Windows'
+              : 'Virtual audio cable (e.g. VB-Audio Virtual Cable) not detected on Windows',
+      limitations: [...WINDOWS_LIMITATIONS],
     }
   }
 
   if (platform === 'darwin') {
-    const cam = await checkMacCameraDriver()
+    const [cam, mic] = await Promise.all([checkMacCameraDriver(), checkMacAudioDriver()])
     return {
+      os: 'darwin',
       cameraDriverInstalled: cam,
-      micDriverInstalled: true, // macOS BlackHole / native aggregate
-      details: cam ? 'CMIOExtension active' : 'CMIOExtension not active in System Settings',
+      micDriverInstalled: mic,
+      details:
+        cam && mic
+          ? 'Virtual camera extension and HAL audio driver detected on macOS'
+          : !cam && !mic
+            ? 'No macOS virtual camera extension or virtual audio driver detected'
+            : !cam
+              ? 'macOS virtual camera extension/DAL plugin not active'
+              : 'macOS virtual audio driver (e.g. BlackHole) not detected',
+      limitations: [...MAC_LIMITATIONS],
     }
   }
 
   return {
+    os: normalizedOs,
     cameraDriverInstalled: false,
     micDriverInstalled: false,
     details: `Unsupported platform: ${platform}`,
+    limitations: [`Unsupported platform: ${platform}`],
+  }
+}
+
+/**
+ * Checks driver installation status for camera and microphone on host OS.
+ */
+export async function checkVirtualDrivers(platform: NodeJS.Platform = process.platform): Promise<DriverStatusResult> {
+  const audit = await auditDrivers(platform)
+  return {
+    cameraDriverInstalled: audit.cameraDriverInstalled,
+    micDriverInstalled: audit.micDriverInstalled,
+    cameraDevicePath: audit.cameraDevicePath,
+    details: audit.details,
   }
 }
 
@@ -403,13 +670,29 @@ export async function teardownLinuxAudioSink(): Promise<{ success: boolean; erro
 }
 
 /**
- * 1-click elevation installer for Windows (regsvr32 via elevated PowerShell).
+ * 1-click elevation installer for Windows (checks demothat-vcam.dll before regsvr32).
  */
-export async function installWindowsDriver(): Promise<{ success: boolean; error?: string }> {
+export async function installWindowsDriver(): Promise<DriverInstallResult> {
   try {
-    const binariesPath = app.isPackaged
+    const binariesPath = app?.isPackaged
       ? path.join(process.resourcesPath, 'binaries', 'windows', 'demothat-vcam.dll')
       : path.join(__dirname, '..', '..', '..', 'binaries', 'windows', 'demothat-vcam.dll')
+
+    try {
+      await fs.access(binariesPath)
+    } catch {
+      const audit = await auditDrivers('win32')
+      if (audit.cameraDriverInstalled && audit.micDriverInstalled) {
+        return { success: true }
+      }
+      return {
+        success: false,
+        requiresManualApproval: true,
+        error: 'Native Windows virtual driver (demothat-vcam.dll) is not bundled.',
+        instructions:
+          'Install OBS Studio (includes OBS Virtual Camera) and VB-Audio Virtual Cable, then click Re-check.',
+      }
+    }
 
     log.info(`[DriverSetup] Registering Windows DirectShow DLL at: ${binariesPath}`)
 
@@ -428,17 +711,46 @@ export async function installWindowsDriver(): Promise<{ success: boolean; error?
 }
 
 /**
- * 1-click elevation installer for macOS.
+ * 1-click elevation installer / guidance for macOS.
  */
-export async function installMacDriver(): Promise<{ success: boolean; error?: string }> {
+export async function installMacDriver(): Promise<DriverInstallResult> {
   try {
-    log.info('[DriverSetup] Prompting user to authorize macOS CMIO Extension')
-    // On macOS, trigger system extensions manager or prompt via osascript
-    const script = 'tell application "System Settings" to activate'
-    await execPromise('osascript', ['-e', script])
+    const dalPath = '/Library/CoreMediaIO/Plug-Ins/DAL/DemoThatVirtualCamera.plugin'
+    let hasLocalExtension = false
+    try {
+      await fs.access(dalPath)
+      hasLocalExtension = true
+    } catch {
+      const { stdout } = await execPromise('systemextensionsctl', ['list'])
+      if (/demothat/i.test(stdout)) {
+        hasLocalExtension = true
+      }
+    }
+
+    if (hasLocalExtension) {
+      log.info('[DriverSetup] Prompting user to authorize macOS CMIO Extension')
+      const script = 'tell application "System Settings" to activate'
+      await execPromise('osascript', ['-e', script])
+      return {
+        success: false,
+        requiresManualApproval: true,
+        error: 'macOS approval required in System Settings.',
+        instructions:
+          'Approve "DemoThat Camera Extension" in System Settings > Privacy & Security > Camera Extensions, then re-check.',
+      }
+    }
+
+    const audit = await auditDrivers('darwin')
+    if (audit.cameraDriverInstalled && audit.micDriverInstalled) {
+      return { success: true }
+    }
+
     return {
-      success: true,
-      error: 'Please approve "DemoThat Camera Extension" in System Settings > Privacy & Security > Camera Extensions.',
+      success: false,
+      requiresManualApproval: true,
+      error: 'Native macOS virtual camera/audio drivers are not bundled.',
+      instructions:
+        'Install OBS Studio (Virtual Camera) and BlackHole 2ch (virtual audio), allow them in System Settings > Privacy & Security, then re-check.',
     }
   } catch (err: unknown) {
     return { success: false, error: err instanceof Error ? err.message : String(err) }
@@ -446,13 +758,20 @@ export async function installMacDriver(): Promise<{ success: boolean; error?: st
 }
 
 /**
- * Unified 1-click driver installation helper.
+ * Unified driver installation helper returning structured DriverInstallResult for V2 setup.
  */
-export async function installVirtualDrivers(
-  platform: NodeJS.Platform = process.platform,
-): Promise<{ success: boolean; error?: string }> {
+export async function installDriver(platform: NodeJS.Platform = process.platform): Promise<DriverInstallResult> {
   if (platform === 'linux') {
-    return installLinuxDriver()
+    const res = await installLinuxDriver()
+    if (res.success) {
+      return { success: true }
+    }
+    return {
+      success: false,
+      error: res.error,
+      instructions:
+        'Install v4l2loopback-dkms and run: sudo modprobe v4l2loopback video_nr=10 card_label="DemoThat Virtual Camera" exclusive_caps=1 max_buffers=4',
+    }
   }
   if (platform === 'win32') {
     return installWindowsDriver()
@@ -461,4 +780,42 @@ export async function installVirtualDrivers(
     return installMacDriver()
   }
   return { success: false, error: `Unsupported platform ${platform}` }
+}
+
+/**
+ * Unified 1-click driver installation helper (V1 signature preserved).
+ */
+export async function installVirtualDrivers(
+  platform: NodeJS.Platform = process.platform,
+): Promise<{ success: boolean; error?: string }> {
+  return installDriver(platform)
+}
+
+/**
+ * Auto-detects 3-step setup readiness for Virtual Studio V2.
+ */
+export async function detectSetupSteps(options?: {
+  platform?: StudioOS
+  existingSteps?: Partial<StudioSetupSteps>
+}): Promise<StudioSetupSteps> {
+  const os = normalizeStudioOS(options?.platform ?? process.platform)
+  const audit = await auditDrivers(os)
+  const driver = audit.cameraDriverInstalled && audit.micDriverInstalled
+
+  let permissions = Boolean(options?.existingSteps?.permissions)
+  if (os === 'darwin') {
+    const getMediaAccessStatus = systemPreferences?.getMediaAccessStatus
+    if (typeof getMediaAccessStatus === 'function') {
+      try {
+        const camStatus = getMediaAccessStatus('camera')
+        const micStatus = getMediaAccessStatus('microphone')
+        permissions = camStatus === 'granted' && micStatus === 'granted'
+      } catch {
+        // retain existingSteps.permissions if query fails
+      }
+    }
+  }
+
+  const tested = driver && permissions ? Boolean(options?.existingSteps?.tested) : false
+  return { driver, permissions, tested }
 }

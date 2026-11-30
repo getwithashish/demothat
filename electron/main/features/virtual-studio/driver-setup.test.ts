@@ -16,9 +16,14 @@ vi.mock('node:fs', () => ({
   },
 }))
 
+const mockGetMediaAccessStatus = vi.fn((_kind?: unknown) => 'granted')
+
 vi.mock('electron', () => ({
   app: {
     isPackaged: false,
+  },
+  systemPreferences: {
+    getMediaAccessStatus: (kind: unknown) => mockGetMediaAccessStatus(kind),
   },
 }))
 
@@ -32,11 +37,15 @@ vi.mock('electron-log/main', () => ({
 }))
 
 import {
+  auditDrivers,
+  checkVirtualDrivers,
+  detectSetupSteps,
   ensureLinuxCameraDriver,
   teardownLinuxCameraDriver,
   checkLinuxAudioSink,
   ensureLinuxAudioSink,
   teardownLinuxAudioSink,
+  installDriver,
   installLinuxDriver,
 } from './driver-setup'
 import { promises as fs } from 'node:fs'
@@ -296,6 +305,223 @@ describe('driver-setup', () => {
 
       const res = await installLinuxDriver()
       expect(res.success).toBe(true)
+    })
+  })
+
+  describe('Honest Cross-Platform Driver Audit & Setup Detection (V2)', () => {
+    it('auditDrivers(win32) returns micDriverInstalled=false when no virtual audio exists (never fakes true)', async () => {
+      mockExecFile.mockImplementation((file: string, _args: string[], _opts: unknown, cb: ExecFileCallback) => {
+        if (file === 'reg') {
+          const err = new Error('not found') as Error & { code?: number }
+          err.code = 1
+          cb(err, '', 'ERROR: The system was unable to find the specified registry key')
+        } else {
+          cb(null, '', '[dshow @ 00] DirectShow video devices\n[dshow @ 00]  "Integrated Webcam"\n')
+        }
+      })
+
+      const audit = await auditDrivers('win32')
+      expect(audit.os).toBe('win32')
+      expect(audit.cameraDriverInstalled).toBe(false)
+      expect(audit.micDriverInstalled).toBe(false)
+      expect(audit.limitations?.length).toBeGreaterThan(0)
+
+      const v1 = await checkVirtualDrivers('win32')
+      expect(v1.cameraDriverInstalled).toBe(false)
+      expect(v1.micDriverInstalled).toBe(false)
+    })
+
+    it('auditDrivers(win32) detects OBS Virtual Camera & VB-Audio Virtual Cable via DirectShow', async () => {
+      mockExecFile.mockImplementation((file: string, _args: string[], _opts: unknown, cb: ExecFileCallback) => {
+        if (file === 'reg') {
+          const err = new Error('not found') as Error & { code?: number }
+          err.code = 1
+          cb(err, '', '')
+        } else {
+          const dshowOutput = [
+            '[dshow @ 01] "OBS Virtual Camera" (video)',
+            '[dshow @ 01] "CABLE Output (VB-Audio Virtual Cable)" (audio)',
+          ].join('\n')
+          cb(null, '', dshowOutput)
+        }
+      })
+
+      const audit = await auditDrivers('win32')
+      expect(audit.cameraDriverInstalled).toBe(true)
+      expect(audit.micDriverInstalled).toBe(true)
+    })
+
+    it('installDriver(win32) checks demothat-vcam.dll before regsvr32 and returns honest instructions if missing', async () => {
+      vi.mocked(fs.access).mockRejectedValue(new Error('ENOENT'))
+      mockExecFile.mockImplementation((_file: string, _args: string[], _opts: unknown, cb: ExecFileCallback) => {
+        const err = new Error('not found') as Error & { code?: number }
+        err.code = 1
+        cb(err, '', '')
+      })
+
+      const res = await installDriver('win32')
+      expect(res.success).toBe(false)
+      expect(res.requiresManualApproval).toBe(true)
+      expect(res.instructions).toContain('OBS Virtual Camera')
+      expect(mockExecFile).not.toHaveBeenCalledWith(
+        'powershell.exe',
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      )
+    })
+
+    it('auditDrivers(darwin) returns micDriverInstalled=false when no HAL audio driver exists (never fakes true)', async () => {
+      vi.mocked(fs.access).mockRejectedValue(new Error('ENOENT'))
+      vi.mocked(fs.readdir).mockResolvedValue([])
+      mockExecFile.mockImplementation((_file: string, _args: string[], _opts: unknown, cb: ExecFileCallback) => {
+        cb(null, '', '')
+      })
+
+      const audit = await auditDrivers('darwin')
+      expect(audit.os).toBe('darwin')
+      expect(audit.cameraDriverInstalled).toBe(false)
+      expect(audit.micDriverInstalled).toBe(false)
+      expect(audit.limitations?.length).toBeGreaterThan(0)
+    })
+
+    it('auditDrivers(darwin) detects OBS DAL plugin & BlackHole HAL driver', async () => {
+      vi.mocked(fs.access).mockImplementation(async (p) => {
+        if (String(p).includes('obs-mac-virtualcam.plugin')) return undefined
+        throw new Error('ENOENT')
+      })
+      vi.mocked(fs.readdir).mockResolvedValue(['BlackHole2ch.driver'] as unknown as Awaited<
+        ReturnType<typeof fs.readdir>
+      >)
+
+      const audit = await auditDrivers('darwin')
+      expect(audit.cameraDriverInstalled).toBe(true)
+      expect(audit.micDriverInstalled).toBe(true)
+    })
+
+    it('installDriver(darwin) returns honest manual approval instructions when native driver is absent', async () => {
+      vi.mocked(fs.access).mockRejectedValue(new Error('ENOENT'))
+      vi.mocked(fs.readdir).mockResolvedValue([])
+      mockExecFile.mockImplementation((_file: string, _args: string[], _opts: unknown, cb: ExecFileCallback) => {
+        cb(null, '', '')
+      })
+
+      const res = await installDriver('darwin')
+      expect(res.success).toBe(false)
+      expect(res.requiresManualApproval).toBe(true)
+      expect(res.instructions).toContain('BlackHole')
+    })
+
+    it('auditDrivers(linux) catches EACCES on /dev/video10 and reports permission limitation', async () => {
+      vi.mocked(fs.access).mockImplementation(async (p, mode) => {
+        if (String(p) === '/sys/module/v4l2loopback') return undefined
+        if (String(p) === '/dev/video10' && mode !== undefined) {
+          const err = new Error('EACCES') as Error & { code?: string }
+          err.code = 'EACCES'
+          throw err
+        }
+        return undefined
+      })
+      vi.mocked(fs.readdir).mockResolvedValue([])
+      mockExecFile.mockImplementation((file: string, args: string[], _opts: unknown, cb: ExecFileCallback) => {
+        if (file === 'pactl' && args[2] === 'sources') {
+          cb(null, '8890\tdemothat_source\n', '')
+        } else if (file === 'pactl' && args[2] === 'sinks') {
+          cb(null, '8883\tdemothat_mic\n', '')
+        } else {
+          cb(null, '', '')
+        }
+      })
+
+      const audit = await auditDrivers('linux')
+      expect(audit.cameraDriverInstalled).toBe(false)
+      expect(audit.micDriverInstalled).toBe(true)
+      expect(audit.details).toContain('Permission denied')
+      expect(audit.limitations?.some((l) => l.includes('R_OK|W_OK'))).toBe(true)
+    })
+
+    it('auditDrivers(linux) catches ENOENT on fallback /dev/video10 and reports missing device limitation', async () => {
+      vi.mocked(fs.access).mockImplementation(async (p, mode) => {
+        if (String(p) === '/sys/module/v4l2loopback') return undefined
+        if (String(p) === '/dev/video10') {
+          const err = new Error('ENOENT') as Error & { code?: string }
+          err.code = 'ENOENT'
+          throw err
+        }
+        return mode === undefined ? undefined : undefined
+      })
+      vi.mocked(fs.readdir).mockResolvedValue([])
+      mockExecFile.mockImplementation((file: string, args: string[], _opts: unknown, cb: ExecFileCallback) => {
+        if (file === 'pactl' && args[2] === 'sources') {
+          cb(null, '8890\tdemothat_source\n', '')
+        } else if (file === 'pactl' && args[2] === 'sinks') {
+          cb(null, '8883\tdemothat_mic\n', '')
+        } else {
+          cb(null, '', '')
+        }
+      })
+
+      const audit = await auditDrivers('linux')
+      expect(audit.cameraDriverInstalled).toBe(false)
+      expect(audit.micDriverInstalled).toBe(true)
+      expect(audit.details).toContain('/dev/video10')
+      expect(audit.limitations?.some((l) => l.includes('ENOENT') || l.includes('/dev/video10'))).toBe(true)
+    })
+
+    it('auditDrivers(linux) handles unexpected access errors (e.g. ENODEV, EIO) conservatively', async () => {
+      for (const code of ['ENODEV', 'EIO'] as const) {
+        vi.mocked(fs.access).mockImplementation(async (p) => {
+          if (String(p) === '/sys/module/v4l2loopback') return undefined
+          if (String(p) === '/dev/video10') {
+            const err = new Error(`${code} failure`) as Error & { code?: string }
+            err.code = code
+            throw err
+          }
+          return undefined
+        })
+        vi.mocked(fs.readdir).mockResolvedValue([])
+        mockExecFile.mockImplementation((file: string, args: string[], _opts: unknown, cb: ExecFileCallback) => {
+          if (file === 'pactl' && args[2] === 'sources') {
+            cb(null, '8890\tdemothat_source\n', '')
+          } else if (file === 'pactl' && args[2] === 'sinks') {
+            cb(null, '8883\tdemothat_mic\n', '')
+          } else {
+            cb(null, '', '')
+          }
+        })
+
+        const audit = await auditDrivers('linux')
+        expect(audit.cameraDriverInstalled).toBe(false)
+        expect(audit.micDriverInstalled).toBe(true)
+        expect(audit.details).toContain(code)
+        expect(audit.details).toContain('/dev/video10')
+        expect(audit.limitations?.some((l) => l.includes(code) && l.includes('/dev/video10'))).toBe(true)
+      }
+    })
+
+    it('detectSetupSteps validates drivers, macOS permissions, and tested reset on missing driver', async () => {
+      vi.mocked(fs.access).mockImplementation(async (p) => {
+        if (String(p).includes('obs-mac-virtualcam.plugin')) return undefined
+        throw new Error('ENOENT')
+      })
+      vi.mocked(fs.readdir).mockResolvedValue(['BlackHole2ch.driver'] as unknown as Awaited<
+        ReturnType<typeof fs.readdir>
+      >)
+      mockGetMediaAccessStatus.mockReturnValue('granted')
+
+      const readySteps = await detectSetupSteps({
+        platform: 'darwin',
+        existingSteps: { driver: false, permissions: false, tested: true },
+      })
+      expect(readySteps).toEqual({ driver: true, permissions: true, tested: true })
+
+      // Revoking mic permission marks permissions=false and resets tested=false
+      mockGetMediaAccessStatus.mockImplementation((kind: unknown) => (kind === 'microphone' ? 'denied' : 'granted'))
+      const revokedSteps = await detectSetupSteps({
+        platform: 'darwin',
+        existingSteps: { driver: true, permissions: true, tested: true },
+      })
+      expect(revokedSteps).toEqual({ driver: true, permissions: false, tested: false })
     })
   })
 })

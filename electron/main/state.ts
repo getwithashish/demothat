@@ -109,8 +109,9 @@ interface AppState {
 
   // Destination of recording completion:
   // 'new-project' opens/replaces an editor window;
-  // 'editor-clip' sends the recorded media to the active editor as a clip at pendingClipInsertTime.
-  recordingTarget: 'new-project' | 'editor-clip'
+  // 'editor-clip' sends the recorded media to the active editor as a clip at pendingClipInsertTime;
+  // 'studio-recording' ingests the recorded media into Virtual Studio V2 without opening/replacing an editor window.
+  recordingTarget: 'new-project' | 'editor-clip' | 'studio-recording'
   pendingClipInsertTime: number | null
 }
 

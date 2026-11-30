@@ -7,6 +7,8 @@ const mockSavingWin = {
 
 const mockEditorWin = {
   isDestroyed: vi.fn(() => false),
+  isMinimized: vi.fn(() => false),
+  restore: vi.fn(),
   show: vi.fn(),
   focus: vi.fn(),
   webContents: {
@@ -15,6 +17,7 @@ const mockEditorWin = {
 }
 
 const mockRecorderWin = {
+  isDestroyed: vi.fn(() => false),
   minimize: vi.fn(),
   show: vi.fn(),
   close: vi.fn(),
@@ -137,6 +140,29 @@ vi.mock('../windows/editor-window', () => ({
   cleanupEditorFiles: vi.fn().mockResolvedValue(undefined),
 }))
 
+vi.mock('../windows/recorder-window', () => ({
+  createRecorderWindow: vi.fn(),
+  showRecorderWindow: vi.fn(),
+}))
+
+vi.mock('./virtual-studio/media-ingest', () => ({
+  mediaIngest: {
+    ingestRecordedSession: vi.fn().mockResolvedValue({
+      ok: true,
+      sourcePath: '/tmp/studio-screen.mp4',
+      recording: {
+        id: 'rec-studio-1',
+        name: 'Studio Clip',
+        filePath: '/tmp/studio-screen.mp4',
+        durationMs: 0,
+        hasAudio: false,
+        thumbnailPath: '',
+        createdAt: 1000,
+      },
+    }),
+  },
+}))
+
 vi.mock('../windows/temporary-windows', () => ({
   createSavingWindow: vi.fn(),
   createSelectionWindow: vi.fn(),
@@ -181,9 +207,21 @@ vi.mock('./recording-splice', () => ({
   }),
 }))
 
-import { stopRecording, markSystemAudioStopped, markScreenCaptureStopped, getVideoStartTime } from './recording-manager'
+import {
+  stopRecording,
+  cancelRecording,
+  cleanupAndDiscard,
+  startStudioRecording,
+  markSystemAudioStopped,
+  markScreenCaptureStopped,
+  getVideoStartTime,
+} from './recording-manager'
 import { appState } from '../state'
+import { dialog } from 'electron'
 import { probeAudioTracks } from './audio-tracks'
+import { createEditorWindow, cleanupEditorFiles } from '../windows/editor-window'
+import { showRecorderWindow } from '../windows/recorder-window'
+import { mediaIngest } from './virtual-studio/media-ingest'
 import fsPromises from 'node:fs/promises'
 import type { Stats } from 'node:fs'
 
@@ -192,6 +230,20 @@ describe('recording-manager', () => {
     vi.clearAllMocks()
     callOrder.length = 0
     vi.mocked(fsPromises.stat).mockResolvedValue({ size: 1024, birthtimeMs: Date.now() } as unknown as Stats)
+    mockEditorWin.isDestroyed.mockReturnValue(false)
+    mockEditorWin.isMinimized.mockReturnValue(false)
+    mockRecorderWin.isDestroyed.mockReturnValue(false)
+    appState.recordingTarget = 'new-project'
+    appState.pendingClipInsertTime = null
+    appState.currentRecordingSession = null
+    appState.currentEditorSessionFiles = null
+    appState.editorWin = null
+    appState.recorderWin = null
+    appState.savingWin = null
+    appState.selectionWin = null
+    appState.tray = null
+    appState.ffmpegProcess = null
+    appState.editorProjectDirty = false
   })
 
   describe('stopRecording', () => {
@@ -368,6 +420,207 @@ describe('recording-manager', () => {
       expect(mockEditorWin.focus).toHaveBeenCalled()
       expect(appState.recordingTarget).toBe('new-project')
       expect(appState.pendingClipInsertTime).toBeNull()
+    })
+
+    it('creates a new editor window when recordingTarget is new-project (regression)', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.recorderWin = mockRecorderWin as any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.savingWin = mockSavingWin as any
+      appState.recordingTarget = 'new-project'
+      appState.currentRecordingSession = {
+        screenVideoPath: '/tmp/new-screen.mp4',
+        webcamVideoPath: '/tmp/new-webcam.mp4',
+        metadataPath: '/tmp/new.json',
+        recordingGeometry: { x: 10, y: 20, width: 1280, height: 720 },
+      }
+
+      await stopRecording()
+
+      expect(createEditorWindow).toHaveBeenCalledWith(
+        '/tmp/new-screen.mp4',
+        '/tmp/new.json',
+        { x: 10, y: 20, width: 1280, height: 720 },
+        '/tmp/new-webcam.mp4',
+      )
+      expect(mediaIngest.ingestRecordedSession).not.toHaveBeenCalled()
+      expect(appState.recordingTarget).toBe('new-project')
+      expect(mockRecorderWin.close).toHaveBeenCalled()
+    })
+
+    it('routes studio-recording to mediaIngest.ingestRecordedSession without clobbering editorWin or session state', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.recorderWin = mockRecorderWin as any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.savingWin = mockSavingWin as any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.editorWin = mockEditorWin as any
+      mockEditorWin.isMinimized.mockReturnValue(true)
+
+      const existingEditorFiles = {
+        screenVideoPath: '/tmp/existing-editor-screen.mp4',
+        metadataPath: '/tmp/existing-editor.json',
+        recordingGeometry: { x: 0, y: 0, width: 1920, height: 1080 },
+      }
+      appState.currentEditorSessionFiles = existingEditorFiles
+      appState.editorProjectDirty = true
+      appState.recordingTarget = 'studio-recording'
+      appState.pendingClipInsertTime = null
+      appState.currentRecordingSession = {
+        screenVideoPath: '/tmp/studio-screen.mp4',
+        webcamVideoPath: '/tmp/studio-webcam.mp4',
+        metadataPath: '/tmp/studio.json',
+        recordingGeometry: { x: 0, y: 0, width: 1920, height: 1080 },
+        recordingStartTime: 1_700_000_000_000,
+      }
+
+      await stopRecording()
+
+      expect(mediaIngest.ingestRecordedSession).toHaveBeenCalledWith({
+        screenVideoPath: '/tmp/studio-screen.mp4',
+        metadataPath: '/tmp/studio.json',
+        webcamVideoPath: '/tmp/studio-webcam.mp4',
+        recordingStartTime: 1_700_000_000_000,
+      })
+      expect(createEditorWindow).not.toHaveBeenCalled()
+      expect(mockEditorWin.webContents.send).not.toHaveBeenCalled()
+      expect(appState.currentEditorSessionFiles).toBe(existingEditorFiles)
+      expect(appState.editorProjectDirty).toBe(true)
+      expect(mockEditorWin.restore).toHaveBeenCalled()
+      expect(mockEditorWin.show).toHaveBeenCalled()
+      expect(mockEditorWin.focus).toHaveBeenCalled()
+      expect(appState.recordingTarget).toBe('new-project')
+      expect(appState.pendingClipInsertTime).toBeNull()
+      expect(mockRecorderWin.close).toHaveBeenCalled()
+    })
+
+    it('completes studio-recording cleanly when editorWin is null or destroyed and resets target even if ingest throws', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.recorderWin = mockRecorderWin as any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.savingWin = mockSavingWin as any
+      appState.editorWin = null
+      appState.recordingTarget = 'studio-recording'
+      appState.currentRecordingSession = {
+        screenVideoPath: '/tmp/studio-screen.mp4',
+        metadataPath: '/tmp/studio.json',
+        recordingGeometry: { x: 0, y: 0, width: 1920, height: 1080 },
+      }
+
+      await stopRecording()
+      expect(mediaIngest.ingestRecordedSession).toHaveBeenCalledTimes(1)
+      expect(createEditorWindow).not.toHaveBeenCalled()
+      expect(appState.recordingTarget).toBe('new-project')
+
+      // Error path: ingest throws -> finally still resets recordingTarget
+      vi.mocked(mediaIngest.ingestRecordedSession).mockRejectedValueOnce(new Error('Ingest boom'))
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.editorWin = mockEditorWin as any
+      mockEditorWin.isDestroyed.mockReturnValue(true)
+      appState.recordingTarget = 'studio-recording'
+      appState.currentRecordingSession = {
+        screenVideoPath: '/tmp/studio-screen.mp4',
+        metadataPath: '/tmp/studio.json',
+        recordingGeometry: { x: 0, y: 0, width: 1920, height: 1080 },
+      }
+
+      await expect(stopRecording()).rejects.toThrow('Ingest boom')
+      expect(appState.recordingTarget).toBe('new-project')
+      expect(appState.pendingClipInsertTime).toBeNull()
+    })
+
+    it('handles validation failure during studio-recording cleanly', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.recorderWin = mockRecorderWin as any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.savingWin = mockSavingWin as any
+      appState.recordingTarget = 'studio-recording'
+      appState.currentRecordingSession = {
+        screenVideoPath: '/tmp/empty-screen.mp4',
+        metadataPath: '/tmp/empty.json',
+        recordingGeometry: { x: 0, y: 0, width: 1920, height: 1080 },
+      }
+
+      // First stat (videoStartTime) returns 0 size, validation stat also returns 0 size -> fails validation
+      vi.mocked(fsPromises.stat).mockResolvedValue({ size: 0, birthtimeMs: 0 } as unknown as Stats)
+
+      await stopRecording()
+
+      expect(dialog.showErrorBox).toHaveBeenCalled()
+      expect(cleanupEditorFiles).toHaveBeenCalled()
+      expect(mediaIngest.ingestRecordedSession).not.toHaveBeenCalled()
+      expect(mockRecorderWin.show).toHaveBeenCalled()
+      // Recorder stays open for immediate retry
+      expect(appState.recordingTarget).toBe('studio-recording')
+
+      // When recorderWin is destroyed/missing on validation failure, target resets to new-project
+      mockRecorderWin.isDestroyed.mockReturnValue(true)
+      appState.currentRecordingSession = {
+        screenVideoPath: '/tmp/empty-screen.mp4',
+        metadataPath: '/tmp/empty.json',
+        recordingGeometry: { x: 0, y: 0, width: 1920, height: 1080 },
+      }
+      await stopRecording()
+      expect(appState.recordingTarget).toBe('new-project')
+    })
+  })
+
+  describe('startStudioRecording and cancel/discard', () => {
+    it('arms studio-recording target and shows recorder window when idle', () => {
+      appState.pendingClipInsertTime = 12
+      startStudioRecording()
+
+      expect(appState.recordingTarget).toBe('studio-recording')
+      expect(appState.pendingClipInsertTime).toBeNull()
+      expect(showRecorderWindow).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores startStudioRecording while a recording or selection window is active', () => {
+      appState.recordingTarget = 'new-project'
+      appState.currentRecordingSession = {
+        screenVideoPath: '/tmp/active.mp4',
+        metadataPath: '/tmp/active.json',
+        recordingGeometry: { x: 0, y: 0, width: 1920, height: 1080 },
+      }
+
+      startStudioRecording()
+      expect(appState.recordingTarget).toBe('new-project')
+      expect(showRecorderWindow).not.toHaveBeenCalled()
+
+      appState.currentRecordingSession = null
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.selectionWin = {} as any
+      startStudioRecording()
+      expect(appState.recordingTarget).toBe('new-project')
+      expect(showRecorderWindow).not.toHaveBeenCalled()
+    })
+
+    it('resets studio-recording target on cancelRecording and cleanupAndDiscard without ingesting', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      appState.recorderWin = mockRecorderWin as any
+      appState.recordingTarget = 'studio-recording'
+      appState.currentRecordingSession = {
+        screenVideoPath: '/tmp/canceled.mp4',
+        metadataPath: '/tmp/canceled.json',
+        recordingGeometry: { x: 0, y: 0, width: 1920, height: 1080 },
+      }
+
+      await cancelRecording()
+
+      expect(appState.recordingTarget).toBe('new-project')
+      expect(appState.pendingClipInsertTime).toBeNull()
+      expect(mediaIngest.ingestRecordedSession).not.toHaveBeenCalled()
+      expect(mockRecorderWin.webContents.send).toHaveBeenCalledWith('recording-finished', { canceled: true })
+
+      appState.recordingTarget = 'studio-recording'
+      appState.currentRecordingSession = {
+        screenVideoPath: '/tmp/aborted.mp4',
+        metadataPath: '/tmp/aborted.json',
+        recordingGeometry: { x: 0, y: 0, width: 1920, height: 1080 },
+      }
+      await cleanupAndDiscard()
+      expect(appState.recordingTarget).toBe('new-project')
+      expect(mediaIngest.ingestRecordedSession).not.toHaveBeenCalled()
     })
   })
 

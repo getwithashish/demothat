@@ -20,6 +20,7 @@ export interface Recording {
   createdAt: number
   missing?: boolean
   projectMetaPath?: string
+  webcamVideoPath?: string
   effectsCachePath?: string
   effectsCacheStatus?: EffectsCacheStatus
   effectsFallbackNotice?: boolean

@@ -122,7 +122,7 @@ afterEach(async () => {
 })
 
 describe('F1: Feature Flag virtualStudioV2', () => {
-  it('exposes frozen DEFAULT_FEATURE_FLAGS with virtualStudioV2 disabled by default during development', async () => {
+  it('exposes frozen DEFAULT_FEATURE_FLAGS with virtualStudioV2 enabled by default after M5 acceptance', async () => {
     const flagsMod = await importAppModule<{
       DEFAULT_FEATURE_FLAGS: FeatureFlags
       FEATURE_FLAG_KEYS: readonly string[]
@@ -130,7 +130,7 @@ describe('F1: Feature Flag virtualStudioV2', () => {
     }>(APP_MODULES.M1.featureFlags, 'M1')
 
     expect(Object.isFrozen(flagsMod.DEFAULT_FEATURE_FLAGS)).toBe(true)
-    expect(flagsMod.DEFAULT_FEATURE_FLAGS).toEqual({ virtualStudioV2: false })
+    expect(flagsMod.DEFAULT_FEATURE_FLAGS).toEqual({ virtualStudioV2: true })
     expect(flagsMod.FEATURE_FLAG_KEYS).toContain('virtualStudioV2')
     expect(flagsMod.FEATURE_FLAGS_SETTINGS_KEY).toBe('featureFlags')
   })
@@ -156,12 +156,12 @@ describe('F1: Feature Flag virtualStudioV2', () => {
 
     expect(parseFeatureFlags({ virtualStudioV2: true })).toEqual({ virtualStudioV2: true })
     expect(parseFeatureFlags({ virtualStudioV2: false })).toEqual({ virtualStudioV2: false })
-    expect(parseFeatureFlags(null)).toEqual({ virtualStudioV2: false })
-    expect(parseFeatureFlags([])).toEqual({ virtualStudioV2: false })
-    expect(parseFeatureFlags({ virtualStudioV2: 'true' })).toEqual({ virtualStudioV2: false })
+    expect(parseFeatureFlags(null)).toEqual({ virtualStudioV2: true })
+    expect(parseFeatureFlags([])).toEqual({ virtualStudioV2: true })
+    expect(parseFeatureFlags({ virtualStudioV2: 'true' })).toEqual({ virtualStudioV2: true })
 
-    const protoInherited = Object.create({ virtualStudioV2: true }) as Record<string, unknown>
-    expect(parseFeatureFlags(protoInherited)).toEqual({ virtualStudioV2: false })
+    const protoInherited = Object.create({ virtualStudioV2: false }) as Record<string, unknown>
+    expect(parseFeatureFlags(protoInherited)).toEqual({ virtualStudioV2: true })
   })
 
   it('merges and toggles virtualStudioV2 immutably via mergeFeatureFlags and setFeatureFlagValue', async () => {
@@ -204,8 +204,9 @@ describe('F1: Feature Flag virtualStudioV2', () => {
       setFeatureFlagValue: (flags: FeatureFlags, key: keyof FeatureFlags, value: boolean) => FeatureFlags
     }>(APP_MODULES.M1.featureFlags, 'M1')
 
-    expect(isFeatureEnabled(undefined, 'virtualStudioV2')).toBe(false)
+    expect(isFeatureEnabled(undefined, 'virtualStudioV2')).toBe(true)
     expect(isFeatureEnabled({ virtualStudioV2: true }, 'virtualStudioV2')).toBe(true)
+    expect(isFeatureEnabled({ virtualStudioV2: false }, 'virtualStudioV2')).toBe(false)
 
     const StoreMod = await import('electron-store')
     const StoreCtor = StoreMod.default

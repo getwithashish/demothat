@@ -136,12 +136,12 @@ describe('F1: Feature Flag virtualStudioV2 — Boundary, Corner & Negative Cases
     expect(isFeatureFlagKey(undefined)).toBe(false)
     expect(isFeatureFlagKey({})).toBe(false)
 
-    const result = setFeatureFlagValue(DEFAULT_FEATURE_FLAGS, 'bogusFlag' as keyof FeatureFlags, true)
-    expect(result).toEqual({ virtualStudioV2: false })
+    const result = setFeatureFlagValue(DEFAULT_FEATURE_FLAGS, 'bogusFlag' as keyof FeatureFlags, false)
+    expect(result).toEqual({ virtualStudioV2: true })
     expect(Object.prototype.hasOwnProperty.call(result, 'bogusFlag')).toBe(false)
   })
 
-  it('falls back to default { virtualStudioV2: false } on malformed JSON or corrupt electron-store config', async () => {
+  it('falls back to default { virtualStudioV2: true } on malformed JSON or corrupt electron-store config', async () => {
     const env = await trackEnv('vs2-f1-corrupt-')
     const electronStub = await import('electron')
     const restoreEnv = env.applyProcessEnv()
@@ -156,30 +156,30 @@ describe('F1: Feature Flag virtualStudioV2 — Boundary, Corner & Negative Cases
       parseFeatureFlags: (raw: unknown) => FeatureFlags
     }>(APP_MODULES.M1.featureFlags, 'M1')
 
-    expect(parseFeatureFlags(null)).toEqual({ virtualStudioV2: false })
-    expect(parseFeatureFlags([1, 2, 3])).toEqual({ virtualStudioV2: false })
-    expect(parseFeatureFlags('virtualStudioV2')).toEqual({ virtualStudioV2: false })
-    expect(parseFeatureFlags(123)).toEqual({ virtualStudioV2: false })
-    expect(parseFeatureFlags({ virtualStudioV2: 'yes' })).toEqual({ virtualStudioV2: false })
-    expect(parseFeatureFlags({ virtualStudioV2: 1 })).toEqual({ virtualStudioV2: false })
+    expect(parseFeatureFlags(null)).toEqual({ virtualStudioV2: true })
+    expect(parseFeatureFlags([1, 2, 3])).toEqual({ virtualStudioV2: true })
+    expect(parseFeatureFlags('virtualStudioV2')).toEqual({ virtualStudioV2: true })
+    expect(parseFeatureFlags(123)).toEqual({ virtualStudioV2: true })
+    expect(parseFeatureFlags({ virtualStudioV2: 'yes' })).toEqual({ virtualStudioV2: true })
+    expect(parseFeatureFlags({ virtualStudioV2: 1 })).toEqual({ virtualStudioV2: true })
 
     const StoreMod = await import('electron-store')
     const StoreCtor = StoreMod.default
     const store1 = new StoreCtor({ name: 'config-e2e', cwd: env.userDataDir })
-    store1.set(FEATURE_FLAGS_SETTINGS_KEY, { virtualStudioV2: true })
+    store1.set(FEATURE_FLAGS_SETTINGS_KEY, { virtualStudioV2: false })
     const storeFilePath = store1.path
 
     // Corrupt with truncated JSON, then non-object array, then non-boolean flag payload
     for (const corruptPayload of ['{truncated', '[1,2,3]', '{"featureFlags":{"virtualStudioV2":"yes"}}']) {
       await fsp.writeFile(storeFilePath, corruptPayload, 'utf8')
-      let parsedFromStore: FeatureFlags = { virtualStudioV2: false }
+      let parsedFromStore: FeatureFlags = { virtualStudioV2: true }
       try {
         const reopened = new StoreCtor({ name: 'config-e2e', cwd: env.userDataDir })
         parsedFromStore = parseFeatureFlags(reopened.get(FEATURE_FLAGS_SETTINGS_KEY))
       } catch {
         parsedFromStore = parseFeatureFlags(undefined)
       }
-      expect(parsedFromStore).toEqual({ virtualStudioV2: false })
+      expect(parsedFromStore).toEqual({ virtualStudioV2: true })
     }
   })
 
@@ -224,7 +224,7 @@ describe('F1: Feature Flag virtualStudioV2 — Boundary, Corner & Negative Cases
     expect(isFeatureEnabled(flags3, 'virtualStudioV2')).toBe(false)
 
     expect(Object.isFrozen(DEFAULT_FEATURE_FLAGS)).toBe(true)
-    expect(DEFAULT_FEATURE_FLAGS.virtualStudioV2).toBe(false)
+    expect(DEFAULT_FEATURE_FLAGS.virtualStudioV2).toBe(true)
   })
 
   it('enforces override precedence and ignores non-boolean or prototype-polluting keys in mergeFeatureFlags', async () => {
@@ -232,7 +232,7 @@ describe('F1: Feature Flag virtualStudioV2 — Boundary, Corner & Negative Cases
       mergeFeatureFlags: (base?: Partial<FeatureFlags> | null, overrides?: Partial<FeatureFlags> | null) => FeatureFlags
     }>(APP_MODULES.M1.featureFlags, 'M1')
 
-    expect(mergeFeatureFlags(undefined, null)).toEqual({ virtualStudioV2: false })
+    expect(mergeFeatureFlags(undefined, null)).toEqual({ virtualStudioV2: true })
     expect(mergeFeatureFlags({ virtualStudioV2: true }, { virtualStudioV2: undefined })).toEqual({
       virtualStudioV2: true,
     })
@@ -243,8 +243,8 @@ describe('F1: Feature Flag virtualStudioV2 — Boundary, Corner & Negative Cases
       mergeFeatureFlags({ virtualStudioV2: true }, { virtualStudioV2: 'false' } as unknown as Partial<FeatureFlags>),
     ).toEqual({ virtualStudioV2: true })
 
-    const polluted = JSON.parse('{"__proto__":{"virtualStudioV2":true}}') as Partial<FeatureFlags>
-    expect(mergeFeatureFlags(undefined, polluted)).toEqual({ virtualStudioV2: false })
+    const polluted = JSON.parse('{"__proto__":{"virtualStudioV2":false}}') as Partial<FeatureFlags>
+    expect(mergeFeatureFlags(undefined, polluted)).toEqual({ virtualStudioV2: true })
   })
 
   it('rejects truthy non-boolean coercions and inherited properties in isFeatureEnabled', async () => {
@@ -252,14 +252,14 @@ describe('F1: Feature Flag virtualStudioV2 — Boundary, Corner & Negative Cases
       isFeatureEnabled: (flags: Partial<FeatureFlags> | null | undefined, key: keyof FeatureFlags) => boolean
     }>(APP_MODULES.M1.featureFlags, 'M1')
 
-    expect(isFeatureEnabled(null, 'virtualStudioV2')).toBe(false)
-    expect(isFeatureEnabled([] as unknown as Partial<FeatureFlags>, 'virtualStudioV2')).toBe(false)
-    expect(isFeatureEnabled({ virtualStudioV2: 1 } as unknown as Partial<FeatureFlags>, 'virtualStudioV2')).toBe(false)
+    expect(isFeatureEnabled(null, 'virtualStudioV2')).toBe(true)
+    expect(isFeatureEnabled([] as unknown as Partial<FeatureFlags>, 'virtualStudioV2')).toBe(true)
+    expect(isFeatureEnabled({ virtualStudioV2: 1 } as unknown as Partial<FeatureFlags>, 'virtualStudioV2')).toBe(true)
     expect(isFeatureEnabled({ virtualStudioV2: 'true' } as unknown as Partial<FeatureFlags>, 'virtualStudioV2')).toBe(
-      false,
+      true,
     )
-    const inherited = Object.create({ virtualStudioV2: true }) as Partial<FeatureFlags>
-    expect(isFeatureEnabled(inherited, 'virtualStudioV2')).toBe(false)
+    const inherited = Object.create({ virtualStudioV2: false }) as Partial<FeatureFlags>
+    expect(isFeatureEnabled(inherited, 'virtualStudioV2')).toBe(true)
   })
 
   it('strips unknown and extraneous keys from parsed payloads in parseFeatureFlags', async () => {

@@ -9,7 +9,7 @@ export const FEATURE_FLAG_KEYS = ['virtualStudioV2'] as const satisfies readonly
 export const FEATURE_FLAGS_SETTINGS_KEY = 'featureFlags' as const
 
 export const DEFAULT_FEATURE_FLAGS: Readonly<FeatureFlags> = Object.freeze({
-  virtualStudioV2: false,
+  virtualStudioV2: true,
 })
 
 export function isFeatureFlagKey(value: unknown): value is FeatureFlagKey {

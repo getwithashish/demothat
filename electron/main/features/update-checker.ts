@@ -31,12 +31,7 @@
 
 import log from 'electron-log/main'
 import { app, net, BrowserWindow } from 'electron'
-
-// NOTE: electron-updater is imported lazily inside initAutoUpdater() so that
-// module-level code (the autoUpdater singleton getter) only runs in a live
-// Electron process — never during Vitest, where `app.getVersion()` is not
-// available and would throw "Cannot read properties of undefined".
-// Do NOT move `import { autoUpdater } from 'electron-updater'` to the top level.
+import { autoUpdater } from 'electron-updater'
 
 /** Returns true when electron-updater can perform a full auto-update on this platform/format. */
 function isAutoUpdateSupported(): boolean {
@@ -76,14 +71,6 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null) {
     runGithubApiFallback(getWindow)
     return
   }
-
-  // Lazy import: the electron-updater singleton accesses app.getVersion() on
-  // first access. That is safe here because we are inside app.whenReady(), but
-  // it would crash Vitest where the electron mock has no getVersion. By keeping
-  // the import dynamic we guarantee the module-level getter only runs in a live
-  // Electron process.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { autoUpdater } = require('electron-updater') as typeof import('electron-updater')
 
   // Wire electron-updater's internal logger to electron-log so all update
   // activity lands in the same log file as the rest of the app.
@@ -153,8 +140,6 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null) {
  */
 export function quitAndInstall(): void {
   log.info('[Updater] User requested quit-and-install.')
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { autoUpdater } = require('electron-updater') as typeof import('electron-updater')
   autoUpdater.quitAndInstall(false, true)
 }
 

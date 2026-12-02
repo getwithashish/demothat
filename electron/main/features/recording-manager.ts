@@ -23,6 +23,7 @@ import { VITE_PUBLIC, RECORDING_SHORTCUTS } from '../lib/constants'
 import { createMouseTracker } from './mouse-tracker'
 import { getCursorScale, restoreOriginalCursorScale, resetCursorScale } from './cursor-manager'
 import { createEditorWindow, cleanupEditorFiles } from '../windows/editor-window'
+import { showRecorderWindow } from '../windows/recorder-window'
 import { createSavingWindow, createSelectionWindow } from '../windows/temporary-windows'
 import type { RecordingSession, RecordingGeometry } from '../state'
 import { isCursorHelperAvailable, startCursorHelper, stopCursorHelper, type CursorSample } from './cursor-helper'
@@ -43,6 +44,8 @@ import { computeCrop } from '../../../shared/wayland-crop'
 import { DEFAULT_AV_SYNC_OFFSET_MS, DEFAULT_WEBCAM_MIC_AV_SYNC_OFFSET_MS } from '../../../shared/virtual-camera-types'
 import { applyCleanDemoMode, restoreCleanDemoMode } from './clean-demo-mode'
 import { spliceRecordingIntoProject } from './recording-splice'
+import { studioStore } from './virtual-studio/studio-store'
+import { mediaIngest } from './virtual-studio/media-ingest'
 
 const FFMPEG_PATH = getFFmpegPath()
 const SYSTEM_AUDIO_STOP_TIMEOUT_MS = 5000
@@ -652,6 +655,20 @@ function createTray() {
 }
 
 /**
+ * Arms the recorder dock for a Virtual Studio V2 recording session without
+ * overwriting an active recording or area selection.
+ */
+export function startStudioRecording(): void {
+  if (appState.currentRecordingSession || appState.selectionWin) {
+    log.warn('[RecordingManager] Cannot start Studio recording while a recording or selection is active.')
+    return
+  }
+  appState.recordingTarget = 'studio-recording'
+  appState.pendingClipInsertTime = null
+  showRecorderWindow()
+}
+
+/**
  * Orchestrates the start of a recording based on user options from the renderer.
  * @param options - The recording configuration selected by the user.
  */
@@ -1226,7 +1243,15 @@ export async function stopRecording() {
     appState.currentRecordingSession = null
     appState.savingWin?.close()
     resetCursorScale()
-    appState.recorderWin?.show()
+    const recorderAlive =
+      Boolean(appState.recorderWin) &&
+      !(typeof appState.recorderWin!.isDestroyed === 'function' && appState.recorderWin!.isDestroyed())
+    if (recorderAlive) {
+      appState.recorderWin!.show()
+    } else {
+      appState.recordingTarget = 'new-project'
+      appState.pendingClipInsertTime = null
+    }
     return
   }
 
@@ -1248,43 +1273,79 @@ export async function stopRecording() {
       webcamVideo: webcamStat ? `${webcamStat.size} bytes (${(webcamStat.size / 1024 / 1024).toFixed(2)} MB)` : 'none',
       metadata: metaStat ? `${metaStat.size} bytes` : 'missing',
     })
-    if (appState.recordingTarget === 'editor-clip' && appState.editorWin && !appState.editorWin.isDestroyed()) {
-      const insertTime = appState.pendingClipInsertTime ?? 0
-      const baseSession = appState.currentEditorSessionFiles
-
-      if (baseSession) {
-        log.info('[StopRecord] Splicing recording clip into existing editor session at time', insertTime)
-        try {
-          const spliceResult = await spliceRecordingIntoProject({
-            originalVideoPath: baseSession.screenVideoPath,
-            originalMetadataPath: baseSession.metadataPath,
-            originalWebcamPath: baseSession.webcamVideoPath,
-            newVideoPath: finalizedSession.screenVideoPath,
-            newMetadataPath: finalizedSession.metadataPath,
-            newWebcamPath: finalizedSession.webcamVideoPath,
-            insertTime,
-          })
-
-          appState.currentEditorSessionFiles = {
-            ...baseSession,
-            screenVideoPath: spliceResult.screenVideoPath,
-            metadataPath: spliceResult.metadataPath,
-            webcamVideoPath: spliceResult.webcamVideoPath,
+    try {
+      if (appState.recordingTarget === 'studio-recording') {
+        log.info('[StopRecord] Ingesting finalized recording into Virtual Studio V2.')
+        const ingestResult = await mediaIngest.ingestRecordedSession({
+          screenVideoPath: finalizedSession.screenVideoPath,
+          metadataPath: finalizedSession.metadataPath,
+          webcamVideoPath: finalizedSession.webcamVideoPath,
+          recordingStartTime: finalizedSession.recordingStartTime,
+        })
+        if (!ingestResult.ok) {
+          log.error('[StopRecord] Studio recording ingest failed:', ingestResult.error)
+          dialog.showErrorBox(
+            'Studio Recording Ingest Failed',
+            ingestResult.error || 'Could not add the recording to Virtual Studio.',
+          )
+        }
+        if (appState.editorWin && !appState.editorWin.isDestroyed()) {
+          if (typeof appState.editorWin.isMinimized === 'function' && appState.editorWin.isMinimized()) {
+            appState.editorWin.restore()
           }
+          appState.editorWin.show()
+          appState.editorWin.focus()
+        }
+      } else if (
+        appState.recordingTarget === 'editor-clip' &&
+        appState.editorWin &&
+        !appState.editorWin.isDestroyed()
+      ) {
+        const insertTime = appState.pendingClipInsertTime ?? 0
+        const baseSession = appState.currentEditorSessionFiles
 
-          log.info('[StopRecord] Spliced clip successfully, sending recording:ripple-inserted:', spliceResult)
-          appState.editorWin.webContents.send('recording:ripple-inserted', {
-            screenVideoPath: spliceResult.screenVideoPath,
-            metadataPath: spliceResult.metadataPath,
-            webcamVideoPath: spliceResult.webcamVideoPath,
-            insertTime,
-            addedDuration: spliceResult.addedDuration,
-            rawNewVideoPath: finalizedSession.screenVideoPath,
-            rawNewMetadataPath: finalizedSession.metadataPath,
-            rawNewWebcamPath: finalizedSession.webcamVideoPath,
-          })
-        } catch (err) {
-          log.error('[StopRecord] Failed to splice recording into project:', err)
+        if (baseSession) {
+          log.info('[StopRecord] Splicing recording clip into existing editor session at time', insertTime)
+          try {
+            const spliceResult = await spliceRecordingIntoProject({
+              originalVideoPath: baseSession.screenVideoPath,
+              originalMetadataPath: baseSession.metadataPath,
+              originalWebcamPath: baseSession.webcamVideoPath,
+              newVideoPath: finalizedSession.screenVideoPath,
+              newMetadataPath: finalizedSession.metadataPath,
+              newWebcamPath: finalizedSession.webcamVideoPath,
+              insertTime,
+            })
+
+            appState.currentEditorSessionFiles = {
+              ...baseSession,
+              screenVideoPath: spliceResult.screenVideoPath,
+              metadataPath: spliceResult.metadataPath,
+              webcamVideoPath: spliceResult.webcamVideoPath,
+            }
+
+            log.info('[StopRecord] Spliced clip successfully, sending recording:ripple-inserted:', spliceResult)
+            appState.editorWin.webContents.send('recording:ripple-inserted', {
+              screenVideoPath: spliceResult.screenVideoPath,
+              metadataPath: spliceResult.metadataPath,
+              webcamVideoPath: spliceResult.webcamVideoPath,
+              insertTime,
+              addedDuration: spliceResult.addedDuration,
+              rawNewVideoPath: finalizedSession.screenVideoPath,
+              rawNewMetadataPath: finalizedSession.metadataPath,
+              rawNewWebcamPath: finalizedSession.webcamVideoPath,
+            })
+          } catch (err) {
+            log.error('[StopRecord] Failed to splice recording into project:', err)
+            appState.editorWin.webContents.send('recording:clip-recorded', {
+              screenVideoPath: finalizedSession.screenVideoPath,
+              webcamVideoPath: finalizedSession.webcamVideoPath,
+              metadataPath: finalizedSession.metadataPath,
+              insertTime,
+            })
+          }
+        } else {
+          log.warn('[StopRecord] currentEditorSessionFiles missing, falling back to recording:clip-recorded')
           appState.editorWin.webContents.send('recording:clip-recorded', {
             screenVideoPath: finalizedSession.screenVideoPath,
             webcamVideoPath: finalizedSession.webcamVideoPath,
@@ -1292,27 +1353,20 @@ export async function stopRecording() {
             insertTime,
           })
         }
+        appState.editorWin.show()
+        appState.editorWin.focus()
       } else {
-        log.warn('[StopRecord] currentEditorSessionFiles missing, falling back to recording:clip-recorded')
-        appState.editorWin.webContents.send('recording:clip-recorded', {
-          screenVideoPath: finalizedSession.screenVideoPath,
-          webcamVideoPath: finalizedSession.webcamVideoPath,
-          metadataPath: finalizedSession.metadataPath,
-          insertTime,
-        })
+        createEditorWindow(
+          finalizedSession.screenVideoPath,
+          finalizedSession.metadataPath,
+          finalizedSession.recordingGeometry,
+          finalizedSession.webcamVideoPath,
+        )
       }
-      appState.editorWin.show()
-      appState.editorWin.focus()
-    } else {
-      createEditorWindow(
-        finalizedSession.screenVideoPath,
-        finalizedSession.metadataPath,
-        finalizedSession.recordingGeometry,
-        finalizedSession.webcamVideoPath,
-      )
+    } finally {
+      appState.recordingTarget = 'new-project'
+      appState.pendingClipInsertTime = null
     }
-    appState.recordingTarget = 'new-project'
-    appState.pendingClipInsertTime = null
   }
   appState.recorderWin?.close()
 }
@@ -1561,6 +1615,8 @@ export async function cancelRecording() {
   log.info('[RecordingManager] User requested cancel recording. Discarding files and stopping processes...')
   recordingTeardownInProgress = true
   await cleanupAndDiscard()
+  appState.recordingTarget = 'new-project'
+  appState.pendingClipInsertTime = null
   appState.recorderWin?.webContents.send('recording-finished', { canceled: true })
   appState.recorderWin?.show()
   log.info('[RecordingManager] Recording cancellation and cleanup complete.')
@@ -1767,30 +1823,74 @@ export async function cleanupAndDiscard() {
   }, 200)
 }
 
+function normalizeProtectionKey(filePath: string): string {
+  const resolved = path.resolve(filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+async function addProtectedPathVariations(targetSet: Set<string>, rawPath: unknown): Promise<void> {
+  if (typeof rawPath !== 'string' || rawPath.length === 0) return
+  const resolved = path.resolve(rawPath)
+  targetSet.add(normalizeProtectionKey(resolved))
+  if (typeof fsPromises.realpath === 'function') {
+    const real = await fsPromises.realpath(resolved).catch(() => null)
+    if (real) {
+      targetSet.add(normalizeProtectionKey(real))
+    }
+  }
+}
+
 /**
  * Scans the recording directory for leftover files from crashed sessions and deletes them.
  */
 export async function cleanupOrphanedRecordings() {
   log.info('[Cleanup] Starting orphaned recording cleanup...')
   const recordingDir = path.join(process.env.HOME || process.env.USERPROFILE || '.', '.demothat')
+  const resolvedRecordingDir = path.resolve(recordingDir)
+  const realRecordingDir =
+    typeof fsPromises.realpath === 'function'
+      ? await fsPromises.realpath(resolvedRecordingDir).catch(() => resolvedRecordingDir)
+      : resolvedRecordingDir
   const protectedFiles = new Set<string>()
 
   // Protect files from the currently active editor or recording session
   if (appState.currentEditorSessionFiles) {
-    Object.values(appState.currentEditorSessionFiles).forEach((file) => file && protectedFiles.add(file))
+    for (const file of Object.values(appState.currentEditorSessionFiles)) {
+      await addProtectedPathVariations(protectedFiles, file)
+    }
   }
   if (appState.currentRecordingSession) {
-    Object.values(appState.currentRecordingSession).forEach((file) => file && protectedFiles.add(String(file)))
+    for (const file of Object.values(appState.currentRecordingSession)) {
+      await addProtectedPathVariations(protectedFiles, typeof file === 'string' ? file : '')
+    }
+  }
+
+  // Protect all files referenced by Virtual Studio V2 (library, thumbnails, proxies, metadata, caches)
+  const studioProtected = await studioStore.getProtectedFilePathsSafe().catch(() => new Set<string>())
+  for (const studioPath of studioProtected) {
+    await addProtectedPathVariations(protectedFiles, studioPath)
   }
 
   try {
-    const allFiles = await fsPromises.readdir(recordingDir)
+    const allFiles = await fsPromises.readdir(resolvedRecordingDir)
     const filePattern =
       /^DemoThat-recording-\d+(-screen\.mp4|-screen\.muxed\.mp4|-screen\.webm|-webcam\.mp4|-system\.webm|-mic\.m4a|\.json)$/
-    const filesToDelete = allFiles
-      .filter((file) => filePattern.test(file))
-      .map((file) => path.join(recordingDir, file))
-      .filter((fullPath) => !protectedFiles.has(fullPath))
+    const candidates = allFiles.filter((file) => filePattern.test(file))
+    const filesToDelete: string[] = []
+
+    for (const file of candidates) {
+      const fullPath = path.join(resolvedRecordingDir, file)
+      const realDirFullPath = path.join(realRecordingDir, file)
+      const realFilePath =
+        typeof fsPromises.realpath === 'function' ? await fsPromises.realpath(fullPath).catch(() => null) : null
+      const isProtected =
+        protectedFiles.has(normalizeProtectionKey(fullPath)) ||
+        protectedFiles.has(normalizeProtectionKey(realDirFullPath)) ||
+        (realFilePath !== null && protectedFiles.has(normalizeProtectionKey(realFilePath)))
+      if (!isProtected) {
+        filesToDelete.push(fullPath)
+      }
+    }
 
     if (filesToDelete.length === 0) {
       log.info('[Cleanup] No orphaned files found.')

@@ -25,6 +25,7 @@ import {
   type ProjectFileState,
   type ProjectManifest,
 } from './project-file-core'
+import { createDefaultStudioState } from '../../../shared/virtual-studio-utils'
 
 let root: string
 let sourceDir: string
@@ -298,6 +299,152 @@ describe('untrusted input', () => {
     const prepared = prepareProjectForSave(state)
     await expect(assertMediaFilesExist(prepared.media)).rejects.toThrow(/media file is missing/i)
   })
+
+  it('strips injected effectsCachePath and ready/rendering/live fields in restoreProjectPaths', async () => {
+    const state = await makeProjectState()
+    const studio = createDefaultStudioState('linux')
+    studio.recordings = [
+      {
+        id: 'rec-evil',
+        name: 'Forged Clip',
+        filePath: 'media/screen.mp4',
+        durationMs: 10_000,
+        hasAudio: true,
+        thumbnailPath: '',
+        effectsCachePath: '/Users/other/secret-cache.mp4',
+        effectsCacheStatus: 'ready',
+        effectsFallbackNotice: true,
+        createdAt: 1_700_000_000_000,
+      },
+      {
+        id: 'rec-rendering',
+        name: 'Rendering Clip',
+        filePath: 'media/screen.mp4',
+        durationMs: 5_000,
+        hasAudio: false,
+        thumbnailPath: '',
+        effectsCacheStatus: 'rendering',
+        createdAt: 1_700_000_000_001,
+      },
+    ]
+    studio.output.cameraOn = true
+    studio.output.micOn = true
+    studio.playlist = [{ recordingId: 'rec-evil', loop: false }]
+    studio.playback = { currentId: 'rec-evil', positionMs: 2_000, status: 'playing', playedIds: [] }
+    state.studioState = studio
+
+    const extractDir = path.join(root, 'untrusted-extract')
+    const restored = restoreProjectPaths(state, extractDir)
+    expect(restored.studioState!.output.cameraOn).toBe(false)
+    expect(restored.studioState!.output.micOn).toBe(false)
+    expect(restored.studioState!.playback.status).toBe('paused')
+    expect(restored.studioState!.recordings[0].effectsCachePath).toBeUndefined()
+    expect(restored.studioState!.recordings[0].effectsCacheStatus).toBe('idle')
+    expect(restored.studioState!.recordings[0].effectsFallbackNotice).toBe(false)
+    expect(restored.studioState!.recordings[1].effectsCacheStatus).toBe('idle')
+  })
+
+  it('prunes dangling studioState references and clears unmapped external paths in restoreProjectPaths', async () => {
+    const state = await makeProjectState()
+    const studio = createDefaultStudioState('linux')
+    studio.recordings = [
+      {
+        id: 'r-valid',
+        name: 'Valid',
+        filePath: 'media/screen.mp4',
+        durationMs: 10_000,
+        hasAudio: true,
+        thumbnailPath: 'media/thumb.jpg',
+        proxyPath: 'media/proxy.mp4',
+        projectMetaPath: 'media/meta.json',
+        createdAt: 1_700_000_000_000,
+      },
+      {
+        id: 'r-ext',
+        name: 'External Path',
+        filePath: '/etc/shadow',
+        durationMs: 5_000,
+        hasAudio: false,
+        thumbnailPath: '/Users/victim/thumb.jpg',
+        proxyPath: '/Users/victim/secret.mp4',
+        projectMetaPath: '../escape/meta.json',
+        createdAt: 1_700_000_000_001,
+      },
+      {
+        id: 'r-trav',
+        name: 'Traversal Path',
+        filePath: 'media/../../etc/passwd',
+        durationMs: 5_000,
+        hasAudio: false,
+        thumbnailPath: '',
+        createdAt: 1_700_000_000_002,
+      },
+      {
+        id: 'r-unlisted',
+        name: 'Not In Playlist',
+        filePath: 'media/screen.mp4',
+        durationMs: 5_000,
+        hasAudio: false,
+        thumbnailPath: '',
+        createdAt: 1_700_000_000_003,
+      },
+    ]
+    studio.playlist = [
+      { recordingId: 'r-valid', loop: false },
+      { recordingId: 'r-valid', loop: true },
+      { recordingId: 'dangling-id', loop: false },
+    ]
+    studio.idleSource = { type: 'recording', recordingId: 'dangling-idle', muted: false }
+    studio.playback = {
+      currentId: 'dangling-current',
+      positionMs: 1_234,
+      status: 'playing',
+      playedIds: ['dangling-played', 'r-valid', 'r-valid'],
+    }
+    state.studioState = studio
+
+    const extractDir = path.join(root, 'untrusted-dangling')
+    const restored = restoreProjectPaths(state, extractDir)
+    const rs = restored.studioState!
+
+    expect(rs.recordings[0].filePath).toBe(path.join(extractDir, 'media', 'screen.mp4'))
+    expect(rs.recordings[0].thumbnailPath).toBe(path.join(extractDir, 'media', 'thumb.jpg'))
+    expect(rs.recordings[0].proxyPath).toBe(path.join(extractDir, 'media', 'proxy.mp4'))
+    expect(rs.recordings[0].projectMetaPath).toBe(path.join(extractDir, 'media', 'meta.json'))
+
+    expect(rs.recordings[1].filePath).toBe('')
+    expect(rs.recordings[1].missing).toBe(true)
+    expect(rs.recordings[1].thumbnailPath).toBe('')
+    expect(rs.recordings[1].proxyPath).toBeUndefined()
+    expect(rs.recordings[1].projectMetaPath).toBeUndefined()
+
+    expect(rs.recordings[2].filePath).toBe('')
+    expect(rs.recordings[2].missing).toBe(true)
+
+    expect(rs.playlist).toEqual([{ recordingId: 'r-valid', loop: false }])
+    expect(rs.idleSource).toEqual({ type: 'webcam' })
+    expect(rs.playback).toEqual({
+      currentId: null,
+      positionMs: 0,
+      status: 'idle',
+      playedIds: ['r-valid'],
+    })
+
+    // currentId present in recordings but absent from playlist also resets playback
+    state.studioState.playback = {
+      currentId: 'r-unlisted',
+      positionMs: 2_500,
+      status: 'playing',
+      playedIds: [],
+    }
+    const restoredUnlisted = restoreProjectPaths(state, extractDir)
+    expect(restoredUnlisted.studioState!.playback).toEqual({
+      currentId: null,
+      positionMs: 0,
+      status: 'idle',
+      playedIds: [],
+    })
+  })
 })
 
 describe('resolveSaveDestination', () => {
@@ -325,5 +472,181 @@ describe('resolveSaveDestination', () => {
   it('returns null for a manual save with no destination so the caller can prompt', () => {
     expect(resolveSaveDestination({ requestedPath: null, auto: false, recoveryPath })).toBeNull()
     expect(resolveSaveDestination({ recoveryPath })).toBeNull()
+  })
+})
+
+describe('studioState optional .dthat integration', () => {
+  it('rejects malformed non-object studioState while keeping legacy files valid', async () => {
+    const validLegacy = await makeProjectState()
+    expect(validateProjectFile(validLegacy)).toBe(validLegacy)
+
+    expect(() => validateProjectFile({ ...validLegacy, studioState: 'bad' })).toThrow(/studioState/i)
+    expect(() => validateProjectFile({ ...validLegacy, studioState: [] })).toThrow(/studioState/i)
+  })
+
+  it('round-trips studioState media, skips missing recordings, strips effects cache, and forces non-live', async () => {
+    const state = await makeProjectState()
+    const studioClipPath = await writeFile('studio-clip.mp4', 'STUDIO-CLIP-BYTES')
+    const studioThumbPath = await writeFile('studio-thumb.jpg', 'THUMB-BYTES')
+    const studioProxyPath = await writeFile('studio-proxy.mp4', 'PROXY-BYTES')
+    const studioMetaPath = await writeFile('studio-meta.json', '{"events":[]}')
+    const missingPath = path.join(sourceDir, 'missing-clip.mp4')
+    const effectsCachePath = path.join(sourceDir, 'nonexistent-cache.mp4')
+
+    const studio = createDefaultStudioState('linux')
+    studio.recordings = [
+      {
+        id: 'rec-1',
+        name: 'Studio Clip',
+        filePath: studioClipPath,
+        durationMs: 10_000,
+        hasAudio: true,
+        thumbnailPath: studioThumbPath,
+        proxyPath: studioProxyPath,
+        projectMetaPath: studioMetaPath,
+        effectsCachePath,
+        effectsCacheStatus: 'ready',
+        effectsFallbackNotice: true,
+        createdAt: 1_700_000_000_000,
+      },
+      {
+        id: 'rec-shared',
+        name: 'Shared Main Video',
+        filePath: state.videoPath,
+        durationMs: 12_000,
+        hasAudio: true,
+        thumbnailPath: studioThumbPath,
+        createdAt: 1_700_000_000_001,
+      },
+      {
+        id: 'rec-missing',
+        name: 'Missing Clip',
+        filePath: missingPath,
+        durationMs: 5_000,
+        hasAudio: false,
+        thumbnailPath: path.join(sourceDir, 'missing-thumb.jpg'),
+        missing: true,
+        createdAt: 1_700_000_000_002,
+      },
+    ]
+    studio.playlist = [{ recordingId: 'rec-1', loop: true }]
+    studio.playback = { currentId: 'rec-1', positionMs: 3_000, status: 'playing', playedIds: [] }
+    studio.output.cameraOn = true
+    studio.output.micOn = true
+    state.studioState = studio
+
+    const prepared = prepareProjectForSave(state)
+    // Shared videoPath and thumbnailPath are deduplicated in media/
+    expect(prepared.media.filter((m) => m.source === state.videoPath)).toHaveLength(1)
+    expect(prepared.media.some((m) => m.source === missingPath)).toBe(false)
+    expect(prepared.media.some((m) => m.source === effectsCachePath)).toBe(false)
+
+    // Saved project sanitizes live flags & effectsCachePath
+    const savedRec1 = prepared.project.studioState!.recordings[0]
+    expect(savedRec1.filePath).toBe('media/studio-clip.mp4')
+    expect(savedRec1.thumbnailPath).toBe('media/studio-thumb.jpg')
+    expect(savedRec1.proxyPath).toBe('media/studio-proxy.mp4')
+    expect(savedRec1.projectMetaPath).toBe('media/studio-meta.json')
+    expect(savedRec1.effectsCachePath).toBeUndefined()
+    expect(savedRec1.effectsCacheStatus).toBe('idle')
+    expect(savedRec1.effectsFallbackNotice).toBe(false)
+    expect(prepared.project.studioState!.output.cameraOn).toBe(false)
+    expect(prepared.project.studioState!.output.micOn).toBe(false)
+    expect(prepared.project.studioState!.playback.status).toBe('paused')
+
+    const zipPath = path.join(root, 'studio-roundtrip.dthat')
+    await writeProjectArchive({
+      destPath: zipPath,
+      manifest: manifestFor(),
+      project: prepared.project,
+      media: prepared.media,
+    })
+
+    const extractDir = path.join(root, 'studio-extracted')
+    const { project } = await extractProjectArchive(zipPath, extractDir)
+    const restored = restoreProjectPaths(project, extractDir)
+    const restoredRec1 = restored.studioState!.recordings[0]
+    const restoredMissingRec = restored.studioState!.recordings.find((r) => r.id === 'rec-missing')
+    expect(restoredRec1.filePath).toBe(path.join(extractDir, 'media', 'studio-clip.mp4'))
+    expect(restoredRec1.proxyPath).toBe(path.join(extractDir, 'media', 'studio-proxy.mp4'))
+    expect(restoredMissingRec?.missing).toBe(true)
+    expect(restoredMissingRec?.filePath).toBe('')
+    expect(restoredMissingRec?.thumbnailPath).toBe('')
+    expect(await fsp.readFile(restoredRec1.filePath, 'utf-8')).toBe('STUDIO-CLIP-BYTES')
+    expect(restored.studioState!.output.cameraOn).toBe(false)
+    expect(restored.studioState!.output.micOn).toBe(false)
+    expect(restored.studioState!.playback.status).toBe('paused')
+  })
+
+  it('allows saving when optional thumbnailPath or proxyPath is missing on disk while still requiring primary filePath', async () => {
+    const state = await makeProjectState()
+    const validClipPath = await writeFile('valid-clip.mp4', 'VALID-BYTES')
+    const missingThumbPath = path.join(sourceDir, 'deleted-thumb.jpg')
+    const missingProxyPath = path.join(sourceDir, 'deleted-proxy.mp4')
+
+    const studio = createDefaultStudioState('linux')
+    studio.recordings = [
+      {
+        id: 'rec-valid',
+        name: 'Valid Primary Missing Derived',
+        filePath: validClipPath,
+        durationMs: 10_000,
+        hasAudio: true,
+        thumbnailPath: missingThumbPath,
+        proxyPath: missingProxyPath,
+        createdAt: 1_700_000_000_000,
+      },
+    ]
+    state.studioState = studio
+
+    const prepared = prepareProjectForSave(state)
+    expect(prepared.media.some((m) => m.source === validClipPath)).toBe(true)
+    expect(prepared.media.some((m) => m.source === missingThumbPath)).toBe(false)
+    expect(prepared.media.some((m) => m.source === missingProxyPath)).toBe(false)
+    expect(prepared.project.studioState!.recordings[0].thumbnailPath).toBe('')
+    expect(prepared.project.studioState!.recordings[0].proxyPath).toBeUndefined()
+    await expect(assertMediaFilesExist(prepared.media)).resolves.toBeUndefined()
+
+    // Primary filePath missing for a non-missing recording must still fail assertMediaFilesExist
+    studio.recordings[0].filePath = path.join(sourceDir, 'deleted-primary.mp4')
+    const preparedMissingPrimary = prepareProjectForSave(state)
+    await expect(assertMediaFilesExist(preparedMissingPrimary.media)).rejects.toThrow(/media file is missing/i)
+  })
+
+  it('round-trips recording webcamVideoPath in studioState and rejects external/traversal webcam paths', async () => {
+    const state = await makeProjectState()
+    const studioClipPath = await writeFile('studio-screen.mp4', 'SCREEN-BYTES')
+    const studioWebcamPath = await writeFile('studio-webcam.mp4', 'WEBCAM-BYTES')
+
+    const studio = createDefaultStudioState('linux')
+    studio.recordings = [
+      {
+        id: 'rec-cam-valid',
+        name: 'With Webcam',
+        filePath: studioClipPath,
+        durationMs: 5_000,
+        hasAudio: true,
+        thumbnailPath: '',
+        webcamVideoPath: studioWebcamPath,
+        createdAt: 1_700_000_000_000,
+      },
+    ]
+    state.studioState = studio
+
+    const prepared = prepareProjectForSave(state)
+    expect(prepared.media.some((m) => m.source === studioWebcamPath)).toBe(true)
+    expect(prepared.project.studioState!.recordings[0].webcamVideoPath).toBe('media/studio-webcam.mp4')
+
+    const extractDir = path.join(root, 'webcam-extract')
+    const restored = restoreProjectPaths(prepared.project, extractDir)
+    expect(restored.studioState!.recordings[0].webcamVideoPath).toBe(
+      path.join(extractDir, 'media', 'studio-webcam.mp4'),
+    )
+
+    // Untrusted external/traversal webcamVideoPath is stripped on restore
+    const forged = structuredClone(prepared.project)
+    forged.studioState!.recordings[0].webcamVideoPath = '../secret-webcam.mp4'
+    const restoredForged = restoreProjectPaths(forged, extractDir)
+    expect(restoredForged.studioState!.recordings[0].webcamVideoPath).toBeUndefined()
   })
 })

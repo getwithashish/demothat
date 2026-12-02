@@ -8,8 +8,10 @@ import type {
 } from '../../../../shared/virtual-camera-types'
 import { virtualStudioManager } from '../../features/virtual-studio/virtual-studio-manager'
 import { showHudWindow, hideHudWindow, toggleHudWindow } from '../../windows/hud-window'
+import { registerVirtualStudioV2Handlers } from './virtual-studio-v2'
 
 export function registerVirtualStudioHandlers(): void {
+  registerVirtualStudioV2Handlers()
   log.info('[VirtualStudioIPC] Registering Virtual Studio IPC handlers...')
 
   ipcMain.handle('virtual-studio:get-status', async () => {

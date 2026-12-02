@@ -145,6 +145,22 @@ export function getHudWindow(): BrowserWindow | null {
   return null
 }
 
+export function resizeHudWindow(expanded: boolean, customHeight?: number): void {
+  if (!hudWin || hudWin.isDestroyed()) return
+  try {
+    const primaryDisplay = screen.getPrimaryDisplay()
+    const { width: screenWidth, height: screenHeight } = primaryDisplay.workAreaSize
+    const windowWidth = 280
+    const windowHeight = customHeight ?? (expanded ? 380 : 180)
+    const x = Math.max(0, screenWidth - windowWidth - 32)
+    const y = Math.max(0, screenHeight - windowHeight - 48)
+    hudWin.setBounds({ x, y, width: windowWidth, height: windowHeight }, true)
+    log.info(`[HudWindow] Resized to ${windowWidth}x${windowHeight} (expanded: ${expanded})`)
+  } catch (err) {
+    log.warn('[HudWindow] Error resizing HUD window:', err)
+  }
+}
+
 export function destroyHudWindow(): void {
   log.info('[HudWindow] destroyHudWindow called')
   if (hudWin && !hudWin.isDestroyed()) {

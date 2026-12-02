@@ -10,6 +10,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { ZipFile } from 'yazl'
 import { open as openZipFile, type Entry, type ZipFile as YauzlZipFile } from 'yauzl'
+import type { StudioState } from '../../../shared/virtual-studio-types'
 
 /** Format version written by this build. Refuse anything newer. */
 export const CURRENT_PROJECT_FORMAT = 1
@@ -64,6 +65,7 @@ export interface ProjectFileState {
   audioClips?: Array<Record<string, unknown> & { filePath?: string }>
   videoClips?: Array<Record<string, unknown> & { filePath?: string }>
   webcamClips?: Array<Record<string, unknown> & { filePath?: string }>
+  studioState?: StudioState
   [key: string]: unknown
 }
 
@@ -194,6 +196,11 @@ export function validateProjectFile(value: unknown): ProjectFileState {
   if (typeof p.frameStyles !== 'object') {
     throw new ProjectFileError('project.json has malformed frame styles.')
   }
+  if (p.studioState !== undefined && p.studioState !== null) {
+    if (typeof p.studioState !== 'object' || Array.isArray(p.studioState)) {
+      throw new ProjectFileError('project.json has malformed studioState.')
+    }
+  }
   return p as ProjectFileState
 }
 
@@ -204,6 +211,150 @@ export function migrateProject(json: ProjectFileState, fromFormat: number): Proj
 }
 
 // --- Path remapping ----------------------------------------------------------
+
+function isExistingFileSync(filePath: string): boolean {
+  try {
+    fs.accessSync(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isPathInsideExtractDir(targetPath: string, extractDir: string): boolean {
+  if (!targetPath || targetPath.includes('\0')) return false
+  if (path.isAbsolute(extractDir) && !path.isAbsolute(targetPath)) {
+    return false
+  }
+  const resolvedBase = path.resolve(extractDir)
+  const resolvedTarget = path.resolve(targetPath)
+  const rel = path.relative(resolvedBase, resolvedTarget)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+function sanitizeStudioStateForProject(
+  studio: StudioState,
+  options: { pruneMissingDerivedPaths?: boolean; extractDir?: string } = {},
+): void {
+  if (studio.output && typeof studio.output === 'object') {
+    studio.output.cameraOn = false
+    studio.output.micOn = false
+  }
+
+  const recordingIds = new Set<string>()
+  if (Array.isArray(studio.recordings)) {
+    for (const rec of studio.recordings) {
+      if (!rec || typeof rec !== 'object') continue
+      delete rec.effectsCachePath
+      rec.effectsCacheStatus = 'idle'
+      rec.effectsFallbackNotice = false
+
+      if (options.extractDir !== undefined) {
+        if (typeof rec.filePath === 'string') {
+          if (rec.filePath.length > 0 && !isPathInsideExtractDir(rec.filePath, options.extractDir)) {
+            rec.filePath = ''
+            rec.missing = true
+          }
+        } else {
+          rec.filePath = ''
+          rec.missing = true
+        }
+        if (
+          typeof rec.thumbnailPath === 'string' &&
+          rec.thumbnailPath.length > 0 &&
+          !isPathInsideExtractDir(rec.thumbnailPath, options.extractDir)
+        ) {
+          rec.thumbnailPath = ''
+        }
+        if (
+          typeof rec.proxyPath === 'string' &&
+          rec.proxyPath.length > 0 &&
+          !isPathInsideExtractDir(rec.proxyPath, options.extractDir)
+        ) {
+          delete rec.proxyPath
+        }
+        if (
+          typeof rec.projectMetaPath === 'string' &&
+          rec.projectMetaPath.length > 0 &&
+          !isPathInsideExtractDir(rec.projectMetaPath, options.extractDir)
+        ) {
+          delete rec.projectMetaPath
+        }
+        if (
+          typeof rec.webcamVideoPath === 'string' &&
+          rec.webcamVideoPath.length > 0 &&
+          !isPathInsideExtractDir(rec.webcamVideoPath, options.extractDir)
+        ) {
+          delete rec.webcamVideoPath
+        }
+      }
+
+      if (options.pruneMissingDerivedPaths && !rec.missing) {
+        if (
+          typeof rec.thumbnailPath === 'string' &&
+          rec.thumbnailPath.length > 0 &&
+          !isExistingFileSync(rec.thumbnailPath)
+        ) {
+          rec.thumbnailPath = ''
+        }
+        if (typeof rec.proxyPath === 'string' && rec.proxyPath.length > 0 && !isExistingFileSync(rec.proxyPath)) {
+          delete rec.proxyPath
+        }
+      }
+
+      if (typeof rec.id === 'string' && rec.id.length > 0) {
+        recordingIds.add(rec.id)
+      }
+    }
+  }
+
+  const playlistIds = new Set<string>()
+  if (Array.isArray(studio.playlist)) {
+    const filteredPlaylist: StudioState['playlist'] = []
+    for (const item of studio.playlist) {
+      if (!item || typeof item !== 'object' || typeof item.recordingId !== 'string') continue
+      if (!recordingIds.has(item.recordingId) || playlistIds.has(item.recordingId)) continue
+      playlistIds.add(item.recordingId)
+      filteredPlaylist.push({ recordingId: item.recordingId, loop: Boolean(item.loop) })
+    }
+    studio.playlist = filteredPlaylist
+  } else {
+    studio.playlist = []
+  }
+
+  if (
+    !studio.idleSource ||
+    typeof studio.idleSource !== 'object' ||
+    (studio.idleSource.type === 'recording' &&
+      (typeof studio.idleSource.recordingId !== 'string' || !recordingIds.has(studio.idleSource.recordingId)))
+  ) {
+    studio.idleSource = { type: 'webcam' }
+  }
+
+  if (studio.playback && typeof studio.playback === 'object') {
+    const seenPlayed = new Set<string>()
+    const filteredPlayed: string[] = []
+    if (Array.isArray(studio.playback.playedIds)) {
+      for (const id of studio.playback.playedIds) {
+        if (typeof id === 'string' && recordingIds.has(id) && !seenPlayed.has(id)) {
+          seenPlayed.add(id)
+          filteredPlayed.push(id)
+        }
+      }
+    }
+    studio.playback.playedIds = filteredPlayed
+
+    const currentId = studio.playback.currentId
+    const validCurrent = typeof currentId === 'string' && recordingIds.has(currentId) && playlistIds.has(currentId)
+    if (!validCurrent) {
+      studio.playback.currentId = null
+      studio.playback.positionMs = 0
+      studio.playback.status = 'idle'
+    } else if (studio.playback.status === 'playing') {
+      studio.playback.status = 'paused'
+    }
+  }
+}
 
 /** Every media file the project references, as absolute source paths. */
 export function collectMediaSources(project: ProjectFileState): string[] {
@@ -225,6 +376,18 @@ export function collectMediaSources(project: ProjectFileState): string[] {
   }
   const image = project.frameStyles?.background?.imageUrl
   if (image && !isBuiltinAsset(image) && !image.startsWith('blob:')) sources.push(image)
+  for (const rec of project.studioState?.recordings ?? []) {
+    if (!rec || rec.missing) continue
+    if (typeof rec.filePath === 'string' && rec.filePath) sources.push(rec.filePath)
+    if (typeof rec.thumbnailPath === 'string' && rec.thumbnailPath && isExistingFileSync(rec.thumbnailPath)) {
+      sources.push(rec.thumbnailPath)
+    }
+    if (typeof rec.proxyPath === 'string' && rec.proxyPath && isExistingFileSync(rec.proxyPath)) {
+      sources.push(rec.proxyPath)
+    }
+    if (typeof rec.projectMetaPath === 'string' && rec.projectMetaPath) sources.push(rec.projectMetaPath)
+    if (typeof rec.webcamVideoPath === 'string' && rec.webcamVideoPath) sources.push(rec.webcamVideoPath)
+  }
   return sources
 }
 
@@ -267,6 +430,14 @@ function mapProjectPaths(project: ProjectFileState, map: (value: string) => stri
   if (image && !isBuiltinAsset(image) && !image.startsWith('blob:')) {
     project.frameStyles!.background!.imageUrl = map(image)
   }
+  for (const rec of project.studioState?.recordings ?? []) {
+    if (!rec || rec.missing) continue
+    if (typeof rec.filePath === 'string' && rec.filePath) rec.filePath = map(rec.filePath)
+    if (typeof rec.thumbnailPath === 'string' && rec.thumbnailPath) rec.thumbnailPath = map(rec.thumbnailPath)
+    if (typeof rec.proxyPath === 'string' && rec.proxyPath) rec.proxyPath = map(rec.proxyPath)
+    if (typeof rec.projectMetaPath === 'string' && rec.projectMetaPath) rec.projectMetaPath = map(rec.projectMetaPath)
+    if (typeof rec.webcamVideoPath === 'string' && rec.webcamVideoPath) rec.webcamVideoPath = map(rec.webcamVideoPath)
+  }
 }
 
 export interface PreparedProject {
@@ -284,6 +455,9 @@ export function prepareProjectForSave(
   options: { backgroundImage?: { ext: string } } = {},
 ): PreparedProject {
   const clone = structuredClone(project) as ProjectFileState
+  if (clone.studioState) {
+    sanitizeStudioStateForProject(clone.studioState, { pruneMissingDerivedPaths: true })
+  }
   const media = buildMediaEntries(collectMediaSources(clone))
   const toArchive = new Map(media.map((entry) => [entry.source, entry.archivePath]))
   mapProjectPaths(clone, (value) => toArchive.get(value) ?? value)
@@ -306,8 +480,11 @@ export function prepareProjectForSave(
 export function restoreProjectPaths(project: ProjectFileState, extractDir: string): ProjectFileState {
   const clone = structuredClone(project) as ProjectFileState
   mapProjectPaths(clone, (value) =>
-    value.startsWith(`${MEDIA_DIR}/`) ? path.join(extractDir, ...value.split('/')) : value,
+    value.startsWith(`${MEDIA_DIR}/`) && isSafeArchivePath(value) ? path.join(extractDir, ...value.split('/')) : value,
   )
+  if (clone.studioState) {
+    sanitizeStudioStateForProject(clone.studioState, { extractDir })
+  }
   return clone
 }
 

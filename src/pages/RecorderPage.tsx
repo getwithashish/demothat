@@ -19,6 +19,7 @@ import {
   Presentation,
   PresentationOff,
   InfoCircle,
+  Broadcast,
 } from 'tabler-icons-react'
 import { Button } from '../components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
@@ -29,6 +30,8 @@ import { startScreenCapture, type ScreenCaptureHandle } from '../lib/screen-capt
 import { resolveCaptureBackend } from '../lib/capture-backend'
 import type { SessionSummary } from '../../shared/session'
 import { usePageLifecycle } from '../hooks/usePageLifecycle'
+import { HIDE_STUDIO_SETTINGS_KEY } from '../../shared/virtual-studio-types'
+import { useStudioV2Store } from '../store/slices/studioV2Slice'
 import '../index.css'
 
 // --- Constants ---
@@ -80,6 +83,21 @@ export function RecorderPage() {
   const [systemAudioEnabled, setSystemAudioEnabled] = useState<boolean>(false)
   const [cleanDemoEnabled, setCleanDemoEnabled] = useState<boolean>(false)
   const [cursorScale, setCursorScale] = useState<number>(1)
+  const [hideStudio, setHideStudio] = useState<boolean>(false)
+  const { featureFlags, init: initStudioV2 } = useStudioV2Store()
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined
+    void initStudioV2().then((c) => {
+      cleanup = c
+    })
+    void window.electronAPI?.getSetting?.(HIDE_STUDIO_SETTINGS_KEY).then((val) => {
+      setHideStudio(Boolean(val))
+    })
+    return () => {
+      cleanup?.()
+    }
+  }, [initStudioV2])
 
   const { platform, webcams, mics, isInitializing, reload: reloadDevices } = useDeviceManager()
   // Which display server we are on, and therefore which capture backend the
@@ -566,6 +584,26 @@ export function RecorderPage() {
     }
   }
 
+  const handleOpenStudio = async () => {
+    if (isRecording || actionInProgressRef.current !== 'none') return
+    try {
+      const api = window.electronAPI as unknown as {
+        studioV2?: { openStudioWindow?: () => Promise<void> }
+        openStudio?: () => Promise<void>
+        showStudioWindow?: () => Promise<void>
+      }
+      if (api?.studioV2?.openStudioWindow) {
+        await api.studioV2.openStudioWindow()
+      } else if (api?.openStudio) {
+        await api.openStudio()
+      } else if (api?.showStudioWindow) {
+        await api.showStudioWindow()
+      }
+    } catch (error) {
+      console.error('[Recorder] Failed to open Virtual Studio:', error)
+    }
+  }
+
   const handleOpenProject = async () => {
     if (isRecording || actionInProgressRef.current !== 'none') return
     try {
@@ -893,6 +931,19 @@ export function RecorderPage() {
                 >
                   <Folders size={ICON_SIZE} strokeWidth={ICON_STROKE} />
                 </Button>
+                {featureFlags.virtualStudioV2 && !hideStudio && (
+                  <Button
+                    onClick={handleOpenStudio}
+                    aria-label="Studio"
+                    title="Virtual Studio"
+                    disabled={isBusy || isRecording}
+                    variant="secondary"
+                    size="icon"
+                    className="text-accent hover:text-accent"
+                  >
+                    <Broadcast size={ICON_SIZE} strokeWidth={ICON_STROKE} />
+                  </Button>
+                )}
               </div>
               <div className="w-8 h-10 flex items-center justify-center">
                 <Loader2

@@ -47,6 +47,10 @@
   --sa-muted: #66635d;
   --sa-accent: #2f5fd0; /* the ONLY accent. active/selected/primary only */
   --sa-on-accent: #ffffff;
+  --sa-success: #166534;
+  --sa-on-success: #ffffff;
+  --sa-warning: #804900;
+  --sa-on-warning: #ffffff;
   --sa-danger: #b3261e; /* ASSUMPTION: not in mocks (delete button). Review. */
   --sa-scrim: rgb(0 0 0 / 0.3); /* ASSUMPTION: modal backdrop. Not in mocks. Review. */
   --sa-clip-screen: #cfd3da;
@@ -67,6 +71,10 @@
   --sa-muted: #8e9299;
   --sa-accent: #6c9bff;
   --sa-on-accent: #0b1020;
+  --sa-success: #52d681;
+  --sa-on-success: #071a0e;
+  --sa-warning: #f0b429;
+  --sa-on-warning: #1a1204;
   --sa-danger: #f2766e; /* ASSUMPTION. Review. */
   --sa-scrim: rgb(0 0 0 / 0.6); /* ASSUMPTION. Review. */
   --sa-clip-screen: #24272c;
@@ -100,6 +108,10 @@
   --color-muted: var(--sa-muted);
   --color-accent: var(--sa-accent);
   --color-on-accent: var(--sa-on-accent);
+  --color-success: var(--sa-success);
+  --color-on-success: var(--sa-on-success);
+  --color-warning: var(--sa-warning);
+  --color-on-warning: var(--sa-on-warning);
   --color-danger: var(--sa-danger);
   --color-scrim: var(--sa-scrim);
   --color-clip-screen: var(--sa-clip-screen);

@@ -105,6 +105,7 @@ export function freeze(el: HTMLElement, r: Rect) {
     boxSizing: 'border-box',
     maxWidth: 'none',
   })
+  ;(el as MorphTargetElement)._morphFrozen = true
 }
 
 export function thaw(el: HTMLElement, originalStyle?: string) {
@@ -119,11 +120,17 @@ export function thaw(el: HTMLElement, originalStyle?: string) {
   if (originalStyle !== undefined) {
     el.setAttribute('style', originalStyle)
   }
+  ;(el as MorphTargetElement)._morphFrozen = false
 }
 
 interface MorphTargetElement extends HTMLElement {
   _morphId?: number
   _morphAnims?: Animation[]
+  _morphFrozen?: boolean
+}
+
+export function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
 }
 
 export function fly(
@@ -138,6 +145,21 @@ export function fly(
   onStep?: (k: number, e: number) => void,
 ): Promise<boolean> {
   const id = (el._morphId = (el._morphId || 0) + 1)
+
+  if (dur <= 0 || prefersReducedMotion()) {
+    const b = to()
+    Object.assign(el.style, {
+      left: `${b.l}px`,
+      top: `${b.t}px`,
+      width: `${b.w}px`,
+      height: `${b.h}px`,
+      borderRadius: `${r1}px`,
+      boxShadow: 'var(--sa-preview-shadow)',
+      opacity: '1',
+    })
+    onStep?.(1, 1)
+    return Promise.resolve(el._morphId === id)
+  }
 
   return new Promise((resolve) => {
     const t0 = performance.now()
@@ -183,6 +205,26 @@ export async function morphOpen({
 }) {
   const el = surfaceEl as MorphTargetElement
   el._morphId = (el._morphId || 0) + 1
+  el._morphAnims?.forEach((anim) => anim.cancel())
+  el._morphAnims = undefined
+  if (el._morphFrozen) {
+    thaw(el)
+  }
+  el.style.display = ''
+  el.style.opacity = ''
+  el.style.pointerEvents = ''
+
+  const restoreTrigger = () => {
+    triggerEl.style.opacity = ''
+    triggerEl.style.pointerEvents = ''
+    triggerEl.style.visibility = ''
+  }
+
+  if (duration <= 0 || prefersReducedMotion()) {
+    el.querySelector('.morph-skin')?.remove()
+    restoreTrigger()
+    return restoreTrigger
+  }
 
   const finalRect = rc(el)
   const initialRadius = rad(triggerEl)
@@ -273,6 +315,23 @@ export async function morphClose({
 }) {
   const el = surfaceEl as MorphTargetElement
   el._morphId = (el._morphId || 0) + 1
+  el._morphAnims?.forEach((anim) => anim.cancel())
+  el._morphAnims = undefined
+
+  if (duration <= 0 || prefersReducedMotion()) {
+    el.querySelector('.morph-skin')?.remove()
+    if (el._morphFrozen) {
+      thaw(el)
+    }
+    triggerEl.style.opacity = ''
+    triggerEl.style.pointerEvents = ''
+    triggerEl.style.visibility = ''
+    el.style.display = 'none'
+    el.style.opacity = '0'
+    el.style.pointerEvents = 'none'
+    onComplete?.()
+    return
+  }
 
   const currentRect = rc(el)
   const triggerRadius = rad(triggerEl)
@@ -290,29 +349,38 @@ export async function morphClose({
   freeze(el, currentRect)
 
   // Fade out backdrop smoothly along with the return flight
+  const closeAnims: Animation[] = []
   const backdrop = el.closest<HTMLElement>('.modal-backdrop')
   if (backdrop && backdrop.animate) {
-    backdrop.animate([{ opacity: 1 }, { opacity: 0 }], {
-      duration,
-      fill: 'forwards',
-      easing: 'ease-out',
-    })
-  }
-
-  if (skin.animate) {
-    skin.animate([{ opacity: 0 }, { opacity: 0, offset: 0.3 }, { opacity: 1 }], {
-      duration,
-      fill: 'forwards',
-    })
-    kids(el).forEach((k) =>
-      k.animate([{ opacity: 1 }, { opacity: 0 }], {
-        duration: Math.round(duration * 0.4),
+    closeAnims.push(
+      backdrop.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration,
         fill: 'forwards',
+        easing: 'ease-out',
       }),
     )
   }
 
-  await fly(
+  if (skin.animate) {
+    closeAnims.push(
+      skin.animate([{ opacity: 0 }, { opacity: 0, offset: 0.3 }, { opacity: 1 }], {
+        duration,
+        fill: 'forwards',
+      }),
+      ...kids(el).map((k) =>
+        k.animate([{ opacity: 1 }, { opacity: 0 }], {
+          duration: Math.round(duration * 0.4),
+          fill: 'forwards',
+        }),
+      ),
+    )
+  }
+
+  if (closeAnims.length > 0) {
+    el._morphAnims = closeAnims
+  }
+
+  const ok = await fly(
     el,
     () => currentRect,
     () => rc(triggerEl),
@@ -337,6 +405,13 @@ export async function morphClose({
     },
   )
 
+  if (!ok) {
+    return
+  }
+
+  if (el._morphFrozen) {
+    thaw(el)
+  }
   // Ensure trigger is completely restored, interactive and visible
   triggerEl.style.opacity = ''
   triggerEl.style.pointerEvents = ''

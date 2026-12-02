@@ -10,7 +10,7 @@ import { resetCursorScale } from '../features/cursor-manager'
 
 export function createRecorderWindow() {
   const primaryDisplay = screen.getPrimaryDisplay()
-  const { width: screenWidth, height: screenHeight } = primaryDisplay.workAreaSize
+  const { width: screenWidth, height: screenHeight } = primaryDisplay?.workAreaSize ?? { width: 1920, height: 1080 }
   const windowWidth = 900
   const windowHeight = 360
   const x = Math.round((screenWidth - windowWidth) / 2)
@@ -102,7 +102,7 @@ export function createRecorderWindow() {
   }
 
   win.on('close', (event) => {
-    if (appState.ffmpegProcess) {
+    if (appState.currentRecordingSession || appState.ffmpegProcess) {
       log.warn('[RecorderWindow] Close requested during active recording. Aborting and cleaning up...')
       event.preventDefault()
       cleanupAndDiscard().then(() => {
@@ -120,6 +120,10 @@ export function createRecorderWindow() {
   win.on('closed', () => {
     log.info('[RecorderWindow] Window closed. Nulling appState.recorderWin.')
     appState.recorderWin = null
+    if (!appState.currentRecordingSession) {
+      appState.recordingTarget = 'new-project'
+      appState.pendingClipInsertTime = null
+    }
   })
 
   // The renderer sizes the window to its dock content; keep it centred
@@ -154,4 +158,19 @@ export function createRecorderWindow() {
       }, 100)
     }
   })
+}
+
+/**
+ * Brings the recorder dock to the front, restoring/showing it if alive or
+ * creating it otherwise.
+ */
+export function showRecorderWindow(): void {
+  const existing = appState.recorderWin
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore()
+    existing.show()
+    existing.focus()
+    return
+  }
+  createRecorderWindow()
 }

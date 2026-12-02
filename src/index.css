@@ -297,6 +297,21 @@
 }
 .accordion-content > div {
   overflow: hidden;
+  min-height: 0;
+}
+
+@keyframes sa-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+/* Linear easing is intentionally used ONLY for the auto-dismiss countdown indicator (R5). */
+.animate-countdown {
+  animation: sa-countdown 10000ms linear forwards;
 }
 
 @keyframes sa-credit-pulse {
@@ -339,9 +354,39 @@
   .animate-dialog-in,
   .animate-credit-pulse,
   .animate-credit-chip,
+  .animate-countdown,
+  .modal-backdrop,
   .sw-in,
   .sw-out {
     animation: none;
     transition: none;
+  }
+
+  .st {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+
+  .roll-digit,
+  .roll-strip,
+  .accordion-content,
+  .morph-sheet-body,
+  .morph-view,
+  .morph-view.is-active,
+  .morph-viewport,
+  .pressable {
+    transition: none;
+  }
+
+  .pressable:active:not(:disabled) {
+    transform: none;
+  }
+
+  .ok-draw circle,
+  .ok-draw path {
+    animation: none;
+    stroke-dashoffset: 0;
   }
 }

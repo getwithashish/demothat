@@ -37,6 +37,12 @@ import { useAIToolDispatcher } from '../components/ai/useAIToolDispatcher'
 import { EdCommandPalette } from '../features/ed/palette/EdCommandPalette'
 import { EdSidebar } from '../features/ed/sidebar/EdSidebar'
 import { VirtualStudioHeaderPill, virtualStudioStreamer } from '../features/virtual-studio'
+import { useStudioV2Store } from '../store/slices/studioV2Slice'
+import { StudioWorkspace } from '../features/virtual-studio/v2/workspace/StudioWorkspace'
+import { StudioSetupTray } from '../features/virtual-studio/v2/setup/StudioSetupTray'
+import { SegmentedControl } from '../components/ui/segmented-control'
+import { HIDE_STUDIO_SETTINGS_KEY } from '../../shared/virtual-studio-types'
+import { isStudioSetupComplete } from '../../shared/virtual-studio-utils'
 import { usePageLifecycle } from '../hooks/usePageLifecycle'
 
 export function EditorPage() {
@@ -96,6 +102,46 @@ export function EditorPage() {
       ? `${formatTime(duration, true)} · ${videoDimensions.width}\u00d7${videoDimensions.height}`
       : null
   const { undo, redo } = useEditorStore.temporal.getState()
+  const { state: studioState, featureFlags, dispatch: dispatchStudio, init: initStudioV2 } = useStudioV2Store()
+  const [setupTrayOpen, setSetupTrayOpen] = useState(false)
+  const [hideStudio, setHideStudio] = useState(false)
+  const [hasSyncedStudio, setHasSyncedStudio] = useState(false)
+  const autoOpenedSetupRef = useRef(false)
+  const isStudioMode = Boolean(featureFlags.virtualStudioV2 && !hideStudio && studioState.ui.mode === 'studio')
+
+  useEffect(() => {
+    let mounted = true
+    let cleanup: (() => void) | undefined
+    void initStudioV2().then((c) => {
+      cleanup = c
+      if (mounted) setHasSyncedStudio(true)
+      // Re-verify driver readiness on launch if setup was previously completed
+      const st = useStudioV2Store.getState().state
+      if (isStudioSetupComplete(st.setup)) {
+        void window.electronAPI?.studioV2?.checkDrivers?.().then((audit) => {
+          if (audit && (!audit.cameraDriverInstalled || !audit.micDriverInstalled)) {
+            void dispatchStudio({ type: 'setup/set-step', step: 'driver', completed: false })
+          }
+        })
+      }
+    })
+    void window.electronAPI?.getSetting?.(HIDE_STUDIO_SETTINGS_KEY).then((val) => {
+      if (mounted) setHideStudio(Boolean(val))
+    })
+    return () => {
+      mounted = false
+      cleanup?.()
+    }
+  }, [initStudioV2, dispatchStudio])
+
+  // Auto-open setup tray once on first Studio open if setup is incomplete and not skipped
+  useEffect(() => {
+    if (!hasSyncedStudio || !isStudioMode || hideStudio || autoOpenedSetupRef.current) return
+    if (!isStudioSetupComplete(studioState.setup) && !studioState.setup.skipped) {
+      autoOpenedSetupRef.current = true
+      setSetupTrayOpen(true)
+    }
+  }, [hasSyncedStudio, isStudioMode, hideStudio, studioState.setup])
   const {
     isExporting,
     progress: exportProgress,
@@ -641,7 +687,20 @@ export function EditorPage() {
         onClick={handleOpenExport}
         disabled={duration <= 0 && !isOperationRunning}
       />,
-      <VirtualStudioHeaderPill key="virtual-studio" />,
+      featureFlags.virtualStudioV2 && !hideStudio ? (
+        <SegmentedControl<'edit' | 'studio'>
+          key="workspace-mode"
+          size="sm"
+          value={studioState.ui.mode}
+          onChange={(mode) => void dispatchStudio({ type: 'ui/set-mode', mode })}
+          options={[
+            { value: 'edit', label: 'Edit' },
+            { value: 'studio', label: 'Studio' },
+          ]}
+        />
+      ) : (
+        <VirtualStudioHeaderPill key="virtual-studio" />
+      ),
       <Button
         key="ask-ed"
         id="ed-command-trigger-btn"
@@ -694,7 +753,12 @@ export function EditorPage() {
           actions={renderHeaderActions()}
         />
 
-        <div className={cn('flex flex-1 overflow-hidden', isPreviewFullScreen && 'h-full w-full')}>
+        {/* Studio Workspace (kept mounted to preserve live streaming and clock) */}
+        {featureFlags.virtualStudioV2 && !hideStudio && (
+          <StudioWorkspace className={cn(!isStudioMode && 'hidden')} onOpenSetupTray={() => setSetupTrayOpen(true)} />
+        )}
+
+        <div className={cn('flex flex-1 overflow-hidden', (isPreviewFullScreen || isStudioMode) && 'hidden')}>
           <div
             className={cn('flex-shrink-0 overflow-hidden bg-panel', isPreviewFullScreen && 'hidden')}
             style={isPreviewFullScreen ? undefined : { width: sidebarWidth }}
@@ -860,6 +924,9 @@ export function EditorPage() {
 
       {/* Floating AI Command Palette (Cmd+K / Ctrl+K) */}
       <EdCommandPalette isOpen={isCommandBarOpen} onClose={() => setIsCommandBarOpen(false)} />
+
+      {/* Virtual Studio V2 Setup Tray */}
+      {featureFlags.virtualStudioV2 && <StudioSetupTray open={setupTrayOpen} onClose={() => setSetupTrayOpen(false)} />}
     </main>
   )
 }

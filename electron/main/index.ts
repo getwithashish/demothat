@@ -17,6 +17,8 @@ import { initAutoUpdater } from './features/update-checker'
 import { initializeMouseTrackerDependencies } from './features/mouse-tracker'
 import { confirmReplaceSession, isQuitApproved, markQuitApproved } from './features/session-guard'
 import { virtualStudioManager } from './features/virtual-studio/virtual-studio-manager'
+import { virtualCameraSink } from './features/virtual-studio/virtual-camera-sink'
+import { studioPipeline } from './features/virtual-studio/studio-pipeline'
 import { appState } from './state'
 import { detectSession, WAYLAND_CHROMIUM_FEATURES } from '../../shared/session'
 
@@ -191,6 +193,30 @@ app.on('before-quit', (event) => {
     log.info('[App] before-quit: Quit already approved by user or session guard. Proceeding.')
     return
   }
+
+  // Ask before quitting if Virtual Studio output is currently live
+  if (virtualCameraSink.isActive() || studioPipeline.isStarted()) {
+    event.preventDefault()
+    log.info('[App] before-quit: Virtual Studio is live; prompting user before quitting.')
+    void dialog
+      .showMessageBox({
+        type: 'question',
+        buttons: ['Quit and Stop Streaming', 'Cancel'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'Virtual Studio is Live',
+        message: 'The Virtual Camera is currently streaming.',
+        detail: 'Quitting DemoThat will stop your virtual output. Are you sure you want to quit?',
+      })
+      .then(({ response }) => {
+        if (response === 0) {
+          markQuitApproved()
+          void studioPipeline.stop().finally(() => app.quit())
+        }
+      })
+    return
+  }
+
   const editor = appState.editorWin
   if (!editor || editor.isDestroyed()) {
     log.info('[App] before-quit: No active editor window found. Proceeding with quit.')

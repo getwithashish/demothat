@@ -2,6 +2,7 @@ import { Tray, Menu, nativeImage, app } from 'electron'
 import path from 'node:path'
 import log from 'electron-log/main'
 import type { TrayQuickAction, VirtualStudioStatus } from '../../../../shared/virtual-camera-types'
+import type { StudioState } from '../../../../shared/virtual-studio-types'
 
 export interface TrayCallbacks {
   onAction: (action: TrayQuickAction) => void
@@ -72,25 +73,31 @@ export class VirtualStudioTray {
   /**
    * Updates tray menu and tooltip based on latest status.
    */
+  public updateFromStudioState(state: StudioState): void {
+    this.updateState({
+      isStreaming: state.output.cameraOn,
+      isPlaying: state.playback.status === 'playing',
+      isMicMuted: !state.output.micOn,
+      isCameraActive: state.output.cameraOn,
+      isMicActive: state.output.micOn,
+      isMirrored: state.output.mirror,
+      isLocalAudioMonitoringEnabled: state.output.monitor,
+    })
+  }
+
   public updateState(status: Partial<VirtualStudioStatus>): void {
     this.currentStatus = { ...this.currentStatus, ...status }
-
-    if (!this.tray) {
-      return
-    }
 
     const isPlaying = !!this.currentStatus.isPlaying
     const isMicMuted = !!this.currentStatus.isMicMuted
     const sourceLabel = isPlaying ? 'Canvas Preview (Playing)' : 'Webcam (Idle/Paused)'
     const micLabel = isMicMuted ? 'Muted' : 'Active'
 
-    this.tray.setToolTip(`DemoThat Virtual Studio - ${sourceLabel} | Mic: ${micLabel}`)
+    this.tray?.setToolTip(`DemoThat Virtual Studio - ${sourceLabel} | Mic: ${micLabel}`)
     this.updateMenu()
   }
 
   private updateMenu(): void {
-    if (!this.tray) return
-
     const isPlaying = !!this.currentStatus.isPlaying
     const isMicMuted = !!this.currentStatus.isMicMuted
     const isMirrored = !!this.currentStatus.isMirrored
@@ -127,7 +134,7 @@ export class VirtualStudioTray {
       },
     ])
 
-    this.tray.setContextMenu(contextMenu)
+    this.tray?.setContextMenu(contextMenu)
   }
 
   public destroy(): void {

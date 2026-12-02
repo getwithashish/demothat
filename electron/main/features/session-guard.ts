@@ -10,6 +10,32 @@
 import log from 'electron-log/main'
 import { dialog } from 'electron'
 import { appState } from '../state'
+import { studioStore } from './virtual-studio/studio-store'
+
+export function shouldConfirmQuitWhileStudioLive(): boolean {
+  try {
+    return Boolean(studioStore.getState().output.cameraOn)
+  } catch {
+    return false
+  }
+}
+
+export async function confirmQuitWhileStudioLive(): Promise<boolean> {
+  if (!shouldConfirmQuitWhileStudioLive()) {
+    return true
+  }
+  const win = appState.editorWin && !appState.editorWin.isDestroyed() ? appState.editorWin : undefined
+  const opts: Electron.MessageBoxOptions = {
+    type: 'warning',
+    buttons: ['Quit & Stop Stream', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    title: 'Virtual Studio is Live',
+    message: 'Virtual Studio is currently live. Quitting will stop your virtual camera and microphone.',
+  }
+  const { response } = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts)
+  return response === 0
+}
 
 export type ReplaceReason = 'open' | 'close' | 'quit'
 

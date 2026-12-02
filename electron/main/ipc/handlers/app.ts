@@ -6,8 +6,7 @@ import { isCursorHelperAvailable } from '../../features/cursor-helper'
 import { isEmbeddedOnlyDesktop } from '../../features/cursor-helper-preference'
 import { getWindowControlsConfig, syncWindowControlsTheme } from '../../features/window-controls'
 import { detectSession } from '../../../../shared/session'
-import { appState } from '../../state'
-import { createRecorderWindow } from '../../windows/recorder-window'
+export { showRecorderWindow } from '../../windows/recorder-window'
 
 export function handleGetPath(_event: IpcMainInvokeEvent, name: 'home' | 'userData' | 'desktop' | 'temp') {
   return app.getPath(name)
@@ -83,20 +82,4 @@ export function handleSetWindowTheme(event: IpcMainEvent, mode: WindowControlsAp
 
 export function updateTitleBarOverlay(_event: IpcMainEvent, _options: { color: string; symbolColor: string }) {
   // Adaptive renderer WindowControls handle titlebar rendering across all platforms.
-}
-
-/**
- * Brings the recorder back to the front ("New recording" in the project menu).
- * The recorder window usually still exists but is hidden or minimised; it is
- * only recreated if it was closed outright.
- */
-export function showRecorderWindow(): void {
-  const existing = appState.recorderWin
-  if (existing && !existing.isDestroyed()) {
-    if (existing.isMinimized()) existing.restore()
-    existing.show()
-    existing.focus()
-    return
-  }
-  createRecorderWindow()
 }

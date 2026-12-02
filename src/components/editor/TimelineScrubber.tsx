@@ -31,21 +31,27 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = React.memo(
     const onChangeRef = useRef(onChange)
     onChangeRef.current = onChange
 
-    const range = Math.max(max - min, 0)
-    const clampedValue = Math.min(Math.max(value, min), max)
-    const playbackPct = range > 0 ? ((clampedValue - min) / range) * 100 : 0
+    const safeMin = Number.isFinite(min) ? min : 0
+    const safeMax = Number.isFinite(max) ? Math.max(max, safeMin) : safeMin
+    const safeValue = Number.isFinite(value) ? value : safeMin
+    const rawRange = safeMax - safeMin
+    const range = Number.isFinite(rawRange) ? Math.max(rawRange, 0) : 0
+    const clampedValue = Math.min(Math.max(safeValue, safeMin), safeMax)
+    const playbackRatio = range > 0 ? (clampedValue - safeMin) / range : 0
+    const playbackPct = playbackRatio * 100
 
     // Visual percentage: use immediate drag percentage during interaction,
     // otherwise sync with video playback percentage.
     const displayPct = isDragging && dragPctRef.current !== null ? dragPctRef.current : playbackPct
+    const displayRatio = displayPct / 100
 
     // Update DOM styles directly when not dragging (playback ticks)
     useEffect(() => {
       if (!isDraggingRef.current) {
-        if (fillRef.current) fillRef.current.style.width = `${playbackPct}%`
+        if (fillRef.current) fillRef.current.style.transform = `scaleX(${playbackRatio})`
         if (thumbRef.current) thumbRef.current.style.left = `${playbackPct}%`
       }
-    }, [playbackPct])
+    }, [playbackPct, playbackRatio])
 
     const updateFromPointer = useCallback(
       (clientX: number) => {
@@ -56,13 +62,13 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = React.memo(
         const pct = ratio * 100
         dragPctRef.current = pct
 
-        if (fillRef.current) fillRef.current.style.width = `${pct}%`
+        if (fillRef.current) fillRef.current.style.transform = `scaleX(${ratio})`
         if (thumbRef.current) thumbRef.current.style.left = `${pct}%`
 
-        const newTime = min + ratio * range
+        const newTime = safeMin + ratio * range
         onChangeRef.current?.(newTime)
       },
-      [min, range],
+      [safeMin, range],
     )
 
     const handlePointerDown = useCallback(
@@ -127,20 +133,20 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = React.memo(
             next = clampedValue - largeStep
             break
           case 'Home':
-            next = min
+            next = safeMin
             break
           case 'End':
-            next = max
+            next = safeMax
             break
         }
 
         if (next !== undefined) {
           e.preventDefault()
-          const clamped = Math.min(Math.max(next, min), max)
+          const clamped = Math.min(Math.max(next, safeMin), safeMax)
           onChangeRef.current?.(clamped)
         }
       },
-      [disabled, range, clampedValue, min, max],
+      [disabled, range, clampedValue, safeMin, safeMax],
     )
 
     return (
@@ -157,8 +163,8 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = React.memo(
           role="slider"
           tabIndex={disabled ? -1 : 0}
           aria-label="Video scrubber"
-          aria-valuemin={min}
-          aria-valuemax={max}
+          aria-valuemin={safeMin}
+          aria-valuemax={safeMax}
           aria-valuenow={clampedValue}
           aria-disabled={disabled}
           className="relative h-1 w-full rounded-[2px] bg-ctl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
@@ -166,8 +172,8 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = React.memo(
         >
           <div
             ref={fillRef}
-            className="absolute top-0 left-0 h-full rounded-[2px] bg-accent pointer-events-none"
-            style={{ width: `${displayPct}%` }}
+            className="pointer-events-none absolute top-0 left-0 h-full w-full origin-left rounded-[2px] bg-accent will-change-transform"
+            style={{ transform: `scaleX(${displayRatio})` }}
           />
           <div
             ref={thumbRef}

@@ -1,3 +1,13 @@
+## [1.21.0-beta.37](https://github.com/getwithashish/DemoThat/compare/v1.21.0-beta.36...v1.21.0-beta.37) (2026-12-02)
+
+### Features
+
+* **updater:** add electron-updater auto-update for AppImage and Windows ([2d7cc63](https://github.com/getwithashish/DemoThat/commit/2d7cc631b6e70492592f08994a522cb29346139b))
+
+### Bug Fixes
+
+* **updater:** use top-level import for electron-updater to satisfy eslint ([2843b71](https://github.com/getwithashish/DemoThat/commit/2843b7118620593ac2007b01f56b7830157c6eec))
+
 ## [1.21.0-beta.36](https://github.com/getwithashish/DemoThat/compare/v1.21.0-beta.35...v1.21.0-beta.36) (2026-11-26)
 
 ### Features

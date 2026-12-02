@@ -31,7 +31,7 @@
     "dist:rpm": "npm run build:helper && tsc && npm run build && electron-builder build -l rpm --publish never",
     "dist:zip": "npm run build:helper && tsc && npm run build && electron-builder build -l zip --publish never",
     "dist:linux": "npm run build:helper && tsc && npm run build && electron-builder --linux --publish never",
-    "dist:linux-arm64": "npm run build:helper && tsc && npm run build && electron-builder --linux --arm64 --publish never",
+    "dist:linux-arm64": "npm run build:helper && tsc && npm run build && electron-builder build -l AppImage zip --arm64 --publish never",
     "dist:win": "tsc && npm run build && electron-builder --win --publish never",
     "dist:win-arm64": "tsc && npm run build && electron-builder --win --arm64 --publish never",
     "dist:mac": "tsc && npm run build && electron-builder --mac --universal --publish never",

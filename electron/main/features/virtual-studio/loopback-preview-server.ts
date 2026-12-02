@@ -45,6 +45,8 @@ export class LoopbackPreviewServer extends EventEmitter {
   // Connected clients
   private previewClients: Set<StreamClient> = new Set()
   private hudClients: Set<StreamClient> = new Set()
+  private previewTapActive = true
+  private hudTapActive = true
 
   // FFmpeg RGBA→JPEG converter for preview
   private previewConverterProcess: ChildProcessWithoutNullStreams | null = null
@@ -52,6 +54,22 @@ export class LoopbackPreviewServer extends EventEmitter {
 
   private rawWidth = 1920
   private rawHeight = 1080
+
+  public setPreviewTapActive(active: boolean): void {
+    this.previewTapActive = active
+  }
+
+  public setHudTapActive(active: boolean): void {
+    this.hudTapActive = active
+  }
+
+  public isPreviewTapActive(): boolean {
+    return this.previewTapActive
+  }
+
+  public isHudTapActive(): boolean {
+    return this.hudTapActive
+  }
 
   public getPreviewUrl(): string {
     return `http://127.0.0.1:${this.port}/preview.mjpg?token=${this.token}`
@@ -130,8 +148,8 @@ export class LoopbackPreviewServer extends EventEmitter {
    * This runs entirely in the main process — no IPC.
    */
   public pushRawFrame(rgbaBuffer: Buffer, width: number, height: number): void {
-    const hasPreviewClients = this.previewClients.size > 0
-    const hasHudClients = this.hudClients.size > 0
+    const hasPreviewClients = this.previewTapActive && this.previewClients.size > 0
+    const hasHudClients = this.hudTapActive && this.hudClients.size > 0
 
     if (!hasPreviewClients && !hasHudClients) return
 
@@ -154,36 +172,38 @@ export class LoopbackPreviewServer extends EventEmitter {
   // ─── Private: HTTP handler ───────────────────────────────────────────────
 
   private _handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain' })
+      res.end('Method Not Allowed')
+      return
+    }
+
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${this.port}`)
     const reqToken = url.searchParams.get('token')
 
     // Validate auth token (constant-time compare not needed for local-only endpoint)
     if (!reqToken || reqToken !== this.token) {
-      res.writeHead(403, { 'Content-Type': 'text/plain' })
-      res.end('Forbidden')
+      res.writeHead(401, { 'Content-Type': 'text/plain' })
+      res.end('Unauthorized')
       return
     }
 
     if (url.pathname === '/preview.mjpg') {
-      this._startMjpegStream(res, this.previewClients, this.lastPreviewJpeg)
+      this._startMjpegStream(res, this.previewClients, this.previewTapActive ? this.lastPreviewJpeg : null)
     } else if (url.pathname === '/hud.mjpg') {
-      this._startMjpegStream(res, this.hudClients, this.lastHudJpeg)
+      this._startMjpegStream(res, this.hudClients, this.hudTapActive ? this.lastHudJpeg : null)
     } else {
       res.writeHead(404)
       res.end()
     }
   }
 
-  private _startMjpegStream(
-    res: http.ServerResponse,
-    clients: Set<StreamClient>,
-    lastFrame: Buffer | null,
-  ): void {
+  private _startMjpegStream(res: http.ServerResponse, clients: Set<StreamClient>, lastFrame: Buffer | null): void {
     res.writeHead(200, {
       'Content-Type': CONTENT_TYPE_MULTIPART,
       'Cache-Control': 'no-cache, no-store, must-revalidate',
-      'Pragma': 'no-cache',
-      'Connection': 'keep-alive',
+      Pragma: 'no-cache',
+      Connection: 'keep-alive',
     })
     res.flushHeaders()
 
@@ -206,10 +226,7 @@ export class LoopbackPreviewServer extends EventEmitter {
     if (!client.alive) return
     try {
       const header =
-        `--${BOUNDARY}\r\n` +
-        `Content-Type: image/jpeg\r\n` +
-        `Content-Length: ${jpegBuf.length}\r\n` +
-        `\r\n`
+        `--${BOUNDARY}\r\n` + `Content-Type: image/jpeg\r\n` + `Content-Length: ${jpegBuf.length}\r\n` + `\r\n`
       client.res.write(header)
       client.res.write(jpegBuf)
       client.res.write('\r\n')
@@ -261,15 +278,27 @@ export class LoopbackPreviewServer extends EventEmitter {
   ): ChildProcessWithoutNullStreams {
     const ffmpeg = getFFmpegPath()
     const args = [
-      '-hide_banner', '-loglevel', 'error',
-      '-f', 'rawvideo', '-pixel_format', 'rgba',
-      '-video_size', `${inW}x${inH}`,
-      '-framerate', '30',
-      '-i', 'pipe:0',
-      '-vf', `scale=${outW}:${outH}`,
-      '-vcodec', 'mjpeg',
-      '-q:v', String(Math.round(31 - (quality / 100) * 30)), // FFmpeg q scale is inverted
-      '-f', 'mjpeg',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'rawvideo',
+      '-pixel_format',
+      'rgba',
+      '-video_size',
+      `${inW}x${inH}`,
+      '-framerate',
+      '30',
+      '-i',
+      'pipe:0',
+      '-vf',
+      `scale=${outW}:${outH}`,
+      '-vcodec',
+      'mjpeg',
+      '-q:v',
+      String(Math.round(31 - (quality / 100) * 30)), // FFmpeg q scale is inverted
+      '-f',
+      'mjpeg',
       'pipe:1',
     ]
     const proc = spawn(ffmpeg, args, { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -288,7 +317,7 @@ export class LoopbackPreviewServer extends EventEmitter {
       pending = Buffer.concat([pending, chunk])
       // Extract complete JPEG frames
       let start = 0
-      while (true) {
+      for (;;) {
         // Find SOI
         const soi = pending.indexOf(Buffer.from([0xff, 0xd8]), start)
         if (soi === -1) break

@@ -1296,7 +1296,11 @@ export async function stopRecording() {
           appState.editorWin.show()
           appState.editorWin.focus()
         }
-      } else if (appState.recordingTarget === 'editor-clip' && appState.editorWin && !appState.editorWin.isDestroyed()) {
+      } else if (
+        appState.recordingTarget === 'editor-clip' &&
+        appState.editorWin &&
+        !appState.editorWin.isDestroyed()
+      ) {
         const insertTime = appState.pendingClipInsertTime ?? 0
         const baseSession = appState.currentEditorSessionFiles
 

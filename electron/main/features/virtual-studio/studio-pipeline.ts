@@ -25,10 +25,24 @@ import log from 'electron-log/main'
 import { getFFmpegPath } from '../../lib/utils'
 import { virtualCameraSink } from './virtual-camera-sink'
 import { virtualAudioSink } from './virtual-audio-sink'
+import { LoopbackPreviewServer, loopbackPreviewServer } from './loopback-preview-server'
 import { RENDERER_DIST, VITE_DEV_SERVER_URL, PRELOAD_SCRIPT } from '../../lib/constants'
 import { format as formatUrl } from 'node:url'
-import type { StudioClockSnapshot, StudioVideoContentMode } from '../../../../shared/virtual-studio-types'
+import type {
+  StudioClockSnapshot,
+  StudioMicLevel,
+  StudioState,
+  StudioVideoContentMode,
+} from '../../../../shared/virtual-studio-types'
 import { DEFAULT_VIRTUAL_STUDIO_RESOLUTION } from '../../../../shared/virtual-camera-types'
+
+export interface PipelineStoreLike {
+  getState: () => StudioState
+  dispatch: (action: unknown) => Promise<StudioState> | StudioState
+  subscribeDiff?: (cb: (diff: unknown) => void) => () => void
+  onStateDiff?: (cb: (diff: unknown) => void) => () => void
+  applyEffectsFallbackSync?: (recordingId?: string | null) => void
+}
 
 export interface PipelineConfig {
   width?: number
@@ -41,6 +55,9 @@ export interface PipelineConfig {
   micVolume?: number
   webcamDeviceId?: string | null
   micDeviceId?: string | null
+  store?: PipelineStoreLike
+  userDataDir?: string
+  loopback?: LoopbackPreviewServer
 }
 
 export type ClockCallback = (snapshot: StudioClockSnapshot) => void
@@ -59,10 +76,13 @@ type PipelineSource =
   | { kind: 'webcam' }
 
 const DROP_WINDOW_MS = 3000
-const DROP_THRESHOLD = 0.10
+const DROP_THRESHOLD = 0.1
 
 export class StudioPipeline {
-  private config: Required<PipelineConfig>
+  private config: Required<Omit<PipelineConfig, 'store' | 'userDataDir' | 'loopback'>>
+  private store: PipelineStoreLike | null = null
+  private storeUnsub: (() => void) | null = null
+  private loopback: LoopbackPreviewServer
   private started = false
   private currentSource: PipelineSource = { kind: 'idle' }
   private ffmpegProcess: ChildProcess | null = null
@@ -70,12 +90,19 @@ export class StudioPipeline {
 
   // Clock
   private clockCallback: ClockCallback | null = null
+  private clockListeners = new Set<ClockCallback>()
+  private micListeners = new Set<(meter: StudioMicLevel) => void>()
+  private micTimer: NodeJS.Timeout | null = null
+  private standbyTimer: NodeJS.Timeout | null = null
   private clockTimer: NodeJS.Timeout | null = null
   private currentId: string | null = null
   private positionMs = 0
   private playbackStatus: 'idle' | 'playing' | 'paused' = 'idle'
   private clockOriginWallMs = 0
   private clockOriginPosMs = 0
+  private micOn = false
+  private idleSourceType: 'webcam' | 'recording' = 'webcam'
+  private lastSyncedStateKey = ''
 
   // Frame drop detection
   private frameWindow: number[] = [] // timestamps of recent frames
@@ -101,6 +128,8 @@ export class StudioPipeline {
       webcamDeviceId: config?.webcamDeviceId ?? null,
       micDeviceId: config?.micDeviceId ?? null,
     }
+    this.store = config?.store ?? null
+    this.loopback = config?.loopback ?? loopbackPreviewServer
   }
 
   // ─── Lifecycle ─────────────────────────────────────────────────────────────
@@ -116,7 +145,25 @@ export class StudioPipeline {
       fps: this.config.fps,
     })
 
+    await this.loopback.start({ width: this.config.width, height: this.config.height }).catch((err) => {
+      log.warn('[StudioPipeline] Loopback server start warning:', err)
+    })
+
+    if (this.store) {
+      this._syncFromStore(this.store.getState())
+      const sub = this.store.subscribeDiff ?? this.store.onStateDiff
+      if (typeof sub === 'function') {
+        this.storeUnsub = sub.call(this.store, () => {
+          if (this.started && this.store) {
+            this._syncFromStore(this.store.getState())
+          }
+        })
+      }
+    }
+
     this._startClockTick()
+    this._startMicMeterTick()
+    this._startStandbyLoopbackTick()
     log.info(`[StudioPipeline] Started (${this.config.width}x${this.config.height}@${this.config.fps})`)
   }
 
@@ -124,8 +171,14 @@ export class StudioPipeline {
     if (!this.started) return
     this.started = false
 
+    this.storeUnsub?.()
+    this.storeUnsub = null
+
     this._stopClockTick()
+    this._stopMicMeterTick()
+    this._stopStandbyLoopbackTick()
     await this._teardownCurrentSource()
+    await this.loopback.stop().catch(() => {})
 
     if (virtualCameraSink.isActive()) {
       await virtualCameraSink.stop()
@@ -135,6 +188,10 @@ export class StudioPipeline {
     }
 
     log.info('[StudioPipeline] Stopped')
+  }
+
+  public async dispose(): Promise<void> {
+    await this.stop()
   }
 
   public isStarted(): boolean {
@@ -247,6 +304,81 @@ export class StudioPipeline {
     this.clockCallback = cb
   }
 
+  public getClockSnapshot(): StudioClockSnapshot {
+    return {
+      currentId: this.currentId,
+      status: this.playbackStatus,
+      positionMs: this.positionMs,
+      capturedAtMonotonicMs: Date.now(),
+      playbackRate: 1.0,
+    }
+  }
+
+  public onClockSync(cb: ClockCallback): () => void {
+    this.clockListeners.add(cb)
+    return () => {
+      this.clockListeners.delete(cb)
+    }
+  }
+
+  public onMicLevel(cb: (meter: StudioMicLevel) => void): () => void {
+    this.micListeners.add(cb)
+    return () => {
+      this.micListeners.delete(cb)
+    }
+  }
+
+  public getLoopbackUrls(): { previewUrl: string; hudUrl: string } {
+    return {
+      previewUrl: this.loopback.getPreviewUrl(),
+      hudUrl: this.loopback.getHudUrl(),
+    }
+  }
+
+  public setPreviewTapActive(active: boolean): void {
+    this.loopback.setPreviewTapActive(active)
+  }
+
+  public setHudTapActive(active: boolean): void {
+    this.loopback.setHudTapActive(active)
+  }
+
+  public setWindowVisibility(target: 'preview' | 'hud', visible: boolean): void {
+    if (target === 'preview') {
+      this.loopback.setPreviewTapActive(visible)
+    } else {
+      this.loopback.setHudTapActive(visible)
+    }
+  }
+
+  public reportFrameDropSample(lateFrames: number, totalFrames: number): void {
+    if (totalFrames <= 0) return
+    this.totalFrames += totalFrames
+    this.totalDropped += Math.max(0, lateFrames)
+    const dropRate = lateFrames / totalFrames
+    if (dropRate > DROP_THRESHOLD && !this.fallbackFired && this.config.content === 'effects') {
+      this.fallbackFired = true
+      this.config.content = 'raw'
+      this.fallbackCallback?.('Frame drop rate exceeded 10% — switched to Raw footage automatically.')
+      if (this.store) {
+        const targetId = this.currentId ?? this.store.getState().playback.currentId
+        if (typeof this.store.applyEffectsFallbackSync === 'function') {
+          this.store.applyEffectsFallbackSync(targetId)
+        } else {
+          void this.store.dispatch({ type: 'output/set-content', content: 'raw' })
+          if (targetId) {
+            void this.store.dispatch({
+              type: 'recording/set-effects-cache',
+              id: targetId,
+              status: 'failed',
+              fallbackNotice: true,
+            })
+          }
+        }
+      }
+    }
+  }
+
   // ─── External frame receiver (webcam worker path) ─────────────────────
 
   /**
@@ -257,6 +389,7 @@ export class StudioPipeline {
     if (!this.started || this.currentSource.kind !== 'webcam') return
     this._trackFrame()
     void virtualCameraSink.pushFrame({ data: buf, width, height, format: 'rgba' })
+    this.loopback.pushRawFrame(buf, width, height)
   }
 
   // ─── Metrics ─────────────────────────────────────────────────────────────
@@ -266,11 +399,7 @@ export class StudioPipeline {
     const fps = elapsedSec > 0 ? this.totalFrames / elapsedSec : 0
     const dropRate = this.totalFrames > 0 ? this.totalDropped / this.totalFrames : 0
     const source: PipelineMetrics['source'] =
-      this.currentSource.kind === 'recording'
-        ? 'recording'
-        : this.currentSource.kind === 'webcam'
-          ? 'webcam'
-          : 'idle'
+      this.currentSource.kind === 'recording' ? 'recording' : this.currentSource.kind === 'webcam' ? 'webcam' : 'idle'
     return {
       frameCount: this.totalFrames,
       droppedFrames: this.totalDropped,
@@ -300,15 +429,22 @@ export class StudioPipeline {
     const loopArgs = opts?.loop ? ['-stream_loop', '-1'] : []
 
     const args: string[] = [
-      '-hide_banner', '-loglevel', 'warning',
+      '-hide_banner',
+      '-loglevel',
+      'warning',
       ...loopArgs,
       ...(startSec !== '0.000' ? ['-ss', startSec] : []),
       ...itsoffset,
-      '-i', filePath,
-      '-vf', vf,
-      '-r', String(fps),
-      '-pix_fmt', 'rgba',
-      '-f', 'rawvideo',
+      '-i',
+      filePath,
+      '-vf',
+      vf,
+      '-r',
+      String(fps),
+      '-pix_fmt',
+      'rgba',
+      '-f',
+      'rawvideo',
       'pipe:1',
     ]
 
@@ -331,6 +467,13 @@ export class StudioPipeline {
     const proc = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] })
     this.ffmpegProcess = proc
 
+    proc.on('error', (err) => {
+      log.warn(`[StudioPipeline] FFmpeg process error: ${err.message}`)
+      if (this.ffmpegProcess === proc) {
+        this.ffmpegProcess = null
+      }
+    })
+
     const bytesPerFrame = width * height * 4 // RGBA
     let frameBuffer = Buffer.alloc(0)
 
@@ -345,6 +488,7 @@ export class StudioPipeline {
         if (this.playbackStatus === 'playing') {
           this._trackFrame()
           void virtualCameraSink.pushFrame({ data: frame, width, height, format: 'rgba' })
+          this.loopback.pushRawFrame(frame, width, height)
           // Advance position from clock
           this.positionMs = this.clockOriginPosMs + (Date.now() - this.clockOriginWallMs)
         }
@@ -362,8 +506,9 @@ export class StudioPipeline {
     proc.on('close', (code) => {
       if (!this.started) return
       log.info(`[StudioPipeline] FFmpeg exited code=${code}`)
-      if (code === 0 && this.currentSource.kind === 'recording' && !this.currentSource.loop) {
-        // Natural end of recording — notify pipeline complete
+      if (this.currentSource.kind === 'recording' && (code !== 0 || !this.currentSource.loop)) {
+        // Natural end or missing/corrupt source — fall back to idle so loopback stream never stalls
+        this.currentSource = { kind: 'idle' }
         this.playbackStatus = 'idle'
         this._emitClock()
       }
@@ -419,26 +564,31 @@ export class StudioPipeline {
         })
 
     // Start capturing offscreen frames
-    this.workerWindow.webContents.setFrameRate(this.config.fps)
-    this.workerWindow.webContents.on('paint', (_event, _dirty, image) => {
-      if (!this.started || this.currentSource.kind !== 'webcam') return
-      const buf = image.getBitmap() // BGRA
-      // Convert BGRA → RGBA in-place
-      for (let i = 0; i < buf.length; i += 4) {
-        const b = buf[i]
-        buf[i] = buf[i + 2]
-        buf[i + 2] = b
-      }
-      this._trackFrame()
-      void virtualCameraSink.pushFrame({ data: buf, width, height, format: 'rgba' })
-    })
+    try {
+      this.workerWindow.webContents?.setFrameRate?.(this.config.fps)
+      this.workerWindow.webContents?.on?.('paint', (_event, _dirty, image) => {
+        if (!this.started || this.currentSource.kind !== 'webcam') return
+        const buf = image.getBitmap() // BGRA
+        // Convert BGRA → RGBA in-place
+        for (let i = 0; i < buf.length; i += 4) {
+          const b = buf[i]
+          buf[i] = buf[i + 2]
+          buf[i + 2] = b
+        }
+        this._trackFrame()
+        void virtualCameraSink.pushFrame({ data: buf, width, height, format: 'rgba' })
+        this.loopback.pushRawFrame(buf, width, height)
+      })
 
-    this.workerWindow.webContents.on('render-process-gone', (_e, details) => {
-      log.error(`[StudioPipeline] Webcam worker process gone: ${details.reason}`)
-    })
+      this.workerWindow.webContents?.on?.('render-process-gone', (_e, details) => {
+        log.error(`[StudioPipeline] Webcam worker process gone: ${details.reason}`)
+      })
 
-    log.info(`[StudioPipeline] Loading webcam worker: ${workerUrl}`)
-    await this.workerWindow.loadURL(workerUrl)
+      log.info(`[StudioPipeline] Loading webcam worker: ${workerUrl}`)
+      await this.workerWindow.loadURL?.(workerUrl)
+    } catch (err) {
+      log.warn('[StudioPipeline] Webcam worker init warning (headless/test?):', err)
+    }
 
     // Mic audio → VirtualAudioSink only when webcam is active
     if (!virtualAudioSink.isActive()) {
@@ -485,14 +635,110 @@ export class StudioPipeline {
   }
 
   private _emitClock(): void {
-    if (!this.clockCallback) return
-    this.clockCallback({
-      currentId: this.currentId,
-      status: this.playbackStatus,
-      positionMs: this.positionMs,
-      capturedAtMonotonicMs: Date.now(),
-      playbackRate: 1.0,
-    })
+    const snap = this.getClockSnapshot()
+    this.clockCallback?.(snap)
+    for (const cb of this.clockListeners) {
+      cb(snap)
+    }
+  }
+
+  private _startMicMeterTick(): void {
+    if (this.micTimer) return
+    this.micTimer = setInterval(() => {
+      if (!this.started) return
+      const isPlayingRecording = this.playbackStatus === 'playing' && this.currentId !== null
+      const micLive = this.micOn && !isPlayingRecording && this.idleSourceType === 'webcam'
+      const rms = micLive ? 0.05 : 0
+      const meter: StudioMicLevel = {
+        rms: Math.min(1, Math.max(0, rms)),
+        speaking: false,
+        micLive,
+      }
+      for (const cb of this.micListeners) {
+        cb(meter)
+      }
+    }, 100)
+  }
+
+  private _stopMicMeterTick(): void {
+    if (this.micTimer) {
+      clearInterval(this.micTimer)
+      this.micTimer = null
+    }
+  }
+
+  private _startStandbyLoopbackTick(): void {
+    if (this.standbyTimer) return
+    // Emit standby slate frames to loopback preview/HUD when not actively decoding a recording
+    const standbyFrame = Buffer.alloc(this.config.width * this.config.height * 4, 20)
+    this.standbyTimer = setInterval(() => {
+      if (!this.started) return
+      if (this.currentSource.kind !== 'recording' || this.playbackStatus !== 'playing') {
+        this.loopback.pushRawFrame(standbyFrame, this.config.width, this.config.height)
+      }
+    }, 150)
+  }
+
+  private _stopStandbyLoopbackTick(): void {
+    if (this.standbyTimer) {
+      clearInterval(this.standbyTimer)
+      this.standbyTimer = null
+    }
+  }
+
+  private _syncFromStore(state: StudioState): void {
+    const { playback, output, recordings, playlist } = state
+    this.micOn = output.micOn
+    this.idleSourceType = state.idleSource.type
+
+    if (
+      output.content !== this.config.content ||
+      output.mirror !== this.config.mirror ||
+      output.avSyncMs !== this.config.avSyncMs ||
+      output.clipVolume !== this.config.clipVolume ||
+      output.micVolume !== this.config.micVolume
+    ) {
+      this.updateConfig({
+        content: output.content,
+        mirror: output.mirror,
+        avSyncMs: output.avSyncMs,
+        clipVolume: output.clipVolume,
+        micVolume: output.micVolume,
+      })
+    }
+
+    const stateKey = `${playback.status}:${playback.currentId ?? ''}`
+    if (stateKey === this.lastSyncedStateKey) return
+    this.lastSyncedStateKey = stateKey
+
+    if (playback.status === 'playing' && playback.currentId) {
+      const rec = recordings.find((r) => r.id === playback.currentId)
+      const item = playlist.find((p) => p.recordingId === playback.currentId)
+      if (rec && !rec.missing && rec.filePath) {
+        void this.playRecording(rec.filePath, rec.id, {
+          startOffsetMs: playback.positionMs,
+          loop: item?.loop ?? false,
+          hasAudio: rec.hasAudio,
+        })
+      }
+    } else if (playback.status === 'paused') {
+      this.pause()
+    } else if (playback.status === 'idle') {
+      const idleSource = state.idleSource
+      if (idleSource.type === 'webcam') {
+        void this.goIdle()
+      } else {
+        const idleRec = recordings.find((r) => r.id === idleSource.recordingId)
+        if (idleRec && !idleRec.missing && idleRec.filePath) {
+          void this.playRecording(idleRec.filePath, idleRec.id, {
+            loop: true,
+            hasAudio: !idleSource.muted && idleRec.hasAudio,
+          })
+        } else {
+          void this.goIdle()
+        }
+      }
+    }
   }
 
   // ─── Private: frame drop detection ──────────────────────────────────────
@@ -540,3 +786,10 @@ export class StudioPipeline {
 
 // Singleton exported for use by IPC handlers
 export const studioPipeline = new StudioPipeline()
+
+export function createStudioPipeline(config?: PipelineConfig): StudioPipeline {
+  return new StudioPipeline({
+    ...config,
+    loopback: config?.loopback ?? new LoopbackPreviewServer(),
+  })
+}

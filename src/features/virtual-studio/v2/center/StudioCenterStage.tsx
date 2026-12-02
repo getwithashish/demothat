@@ -17,7 +17,7 @@ import { TimelineScrubber } from '../../../../components/editor/TimelineScrubber
 import { RollingNumber } from '../../../../components/ui/rolling-number'
 import { formatStudioTime, interpolateClockMs, isStudioSetupComplete } from '../../../../../shared/virtual-studio-utils'
 import { ICON_STROKE } from '../../../../components/ui/icons'
-import type { Recording } from '../../../../../shared/virtual-studio-types'
+import { SUPPORTED_STUDIO_VIDEO_EXTENSIONS, type Recording } from '../../../../../shared/virtual-studio-types'
 import { cn } from '../../../../lib/utils'
 
 export interface StudioCenterStageProps {
@@ -36,6 +36,9 @@ export const StudioCenterStage: React.FC<StudioCenterStageProps> = ({
   const [renamingId, setRenamingId] = React.useState<string | null>(null)
   const [renameText, setRenameText] = React.useState('')
   const [nowMs, setNowMs] = React.useState(Date.now())
+  const [visibleStart, setVisibleStart] = React.useState(0)
+  const [ingestError, setIngestError] = React.useState<string | null>(null)
+  const [lastFailedPaths, setLastFailedPaths] = React.useState<string[] | undefined>(undefined)
 
   // Keep a 30Hz monotonic interpolation tick for smooth position tracking
   React.useEffect(() => {
@@ -51,7 +54,16 @@ export const StudioCenterStage: React.FC<StudioCenterStageProps> = ({
   }, [state.playback.currentId, state.recordings])
 
   const durationMs = currentRecording?.durationMs ?? 0
-  const currentPosMs = interpolateClockMs(clock, nowMs, durationMs)
+  const effectiveClock =
+    clock.currentId === state.playback.currentId
+      ? clock
+      : {
+          ...clock,
+          currentId: state.playback.currentId,
+          positionMs: state.playback.positionMs,
+          status: state.playback.status,
+        }
+  const currentPosMs = interpolateClockMs(effectiveClock, nowMs, durationMs)
 
   // Stream status chip
   const isCameraLive = state.output.cameraOn && (isStudioSetupComplete(state.setup) || state.setup.skipped)
@@ -91,8 +103,25 @@ export const StudioCenterStage: React.FC<StudioCenterStageProps> = ({
     void dispatch({ type: 'playback/seek', positionMs: pos })
   }
 
+  const runImport = async (paths?: string[]) => {
+    setIngestError(null)
+    try {
+      const results = await importMedia(paths)
+      const failed = results?.find((r) => !r.ok)
+      if (failed) {
+        setIngestError(failed.error ?? 'Failed to import video')
+        setLastFailedPaths(paths)
+      } else {
+        setLastFailedPaths(undefined)
+      }
+    } catch (err) {
+      setIngestError(err instanceof Error ? err.message : 'Import failed')
+      setLastFailedPaths(paths)
+    }
+  }
+
   const handleImportFiles = async () => {
-    await importMedia()
+    await runImport()
   }
 
   const handleStartRename = (rec: Recording) => {
@@ -122,17 +151,11 @@ export const StudioCenterStage: React.FC<StudioCenterStageProps> = ({
           {/* 16:9 Output Screen */}
           <div className="relative aspect-video max-h-[380px] w-full rounded-panel border border-line bg-panel overflow-hidden shadow-modal flex items-center justify-center">
             {loopbackUrls?.previewUrl && isCameraLive ? (
-              <img
-                src={loopbackUrls.previewUrl}
-                alt="Studio output preview"
-                className="h-full w-full object-contain"
-              />
+              <img src={loopbackUrls.previewUrl} alt="Studio output preview" className="h-full w-full object-contain" />
             ) : (
               <div className="flex flex-col items-center justify-center gap-2 text-muted">
                 <Video size={36} strokeWidth={ICON_STROKE} className="opacity-40" />
-                <span className="text-xs">
-                  {isCameraLive ? 'Standby' : 'Virtual camera output is off'}
-                </span>
+                <span className="text-xs">{isCameraLive ? 'Standby' : 'Virtual camera output is off'}</span>
               </div>
             )}
 
@@ -150,12 +173,14 @@ export const StudioCenterStage: React.FC<StudioCenterStageProps> = ({
             {/* Bottom Mic Meter */}
             <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between rounded-ctl border border-line/60 bg-panel/90 backdrop-blur-md px-3 py-1.5 text-xs shadow-sm">
               <div className="flex items-center gap-2 text-muted">
-                {state.output.micOn ? (
+                {state.output.micOn && !isPlaying && state.idleSource.type === 'webcam' ? (
                   <Volume size={14} strokeWidth={ICON_STROKE} className="text-ok" />
                 ) : (
                   <VolumeOff size={14} strokeWidth={ICON_STROKE} className="text-muted" />
                 )}
-                <span className="font-medium text-fg">{state.output.micOn ? 'Mic live' : 'Mic off'}</span>
+                <span className="font-medium text-fg">
+                  {state.output.micOn && !isPlaying && state.idleSource.type === 'webcam' ? 'Mic live' : 'Mic off'}
+                </span>
               </div>
 
               {/* RMS Level Bar */}
@@ -226,47 +251,101 @@ export const StudioCenterStage: React.FC<StudioCenterStageProps> = ({
       </div>
 
       {/* ── Bottom Half: Media Library Strip ────────────────────────────── */}
-      <div className="h-56 shrink-0 border-t border-line bg-panel/50 p-4 flex flex-col gap-3">
+      <div
+        className="h-56 shrink-0 border-t border-line bg-panel/50 p-4 flex flex-col gap-3"
+        data-testid="studio-recordings-strip"
+        onDragOver={(e) => {
+          if (e.dataTransfer?.types?.includes('Files') || e.dataTransfer?.files?.length) {
+            e.preventDefault()
+          }
+        }}
+        onDrop={(e) => {
+          const files = e.dataTransfer?.files
+          if (files && files.length > 0) {
+            e.preventDefault()
+            const validExts = new Set<string>(SUPPORTED_STUDIO_VIDEO_EXTENSIONS)
+            const paths = Array.from(files)
+              .map((f) => (f as File & { path?: string }).path ?? f.name)
+              .filter((p) => {
+                const ext = p.split('.').pop()?.toLowerCase() ?? ''
+                return validExts.has(ext)
+              })
+            if (paths.length > 0) {
+              void runImport(paths)
+            }
+          }
+        }}
+      >
         {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex flex-col">
-            <span className="text-xs font-medium text-fg">Recordings</span>
-            <span className="text-[11px] text-muted">
-              Hover to preview privately, drag into the playlist to go live
+            <span className="text-xs font-medium text-fg">
+              Recordings, hover to preview privately, drag into the playlist to go on air
             </span>
+            {hoveredCardId && (
+              <span className="text-[11px] text-muted">Only you hear this · Headphones recommended on calls</span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
+            {ingestError && (
+              <div className="flex items-center gap-1.5 rounded-ctl border border-danger/40 bg-danger/10 px-2 py-1 text-[11px] text-danger">
+                <span>{ingestError}</span>
+                <button
+                  type="button"
+                  onClick={() => void runImport(lastFailedPaths)}
+                  className="font-semibold underline hover:opacity-80"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             <button
               onClick={handleImportFiles}
               className="flex items-center gap-1.5 rounded-ctl border border-line bg-ctl px-2.5 py-1.5 text-xs font-medium text-fg hover:bg-ctl-hover transition-colors"
             >
               <Plus size={14} strokeWidth={ICON_STROKE} />
-              Add files
+              Upload video
             </button>
             <button
               onClick={() => void startStudioRecording()}
               className="flex items-center gap-1.5 rounded-ctl bg-accent px-2.5 py-1.5 text-xs font-medium text-on-accent hover:opacity-90 transition-opacity"
             >
-              New recording
+              Record
             </button>
           </div>
         </div>
 
         {/* Card Strip */}
-        <div className="flex-1 flex gap-3 overflow-x-auto pb-1 items-center">
+        <div
+          className="flex-1 flex gap-3 overflow-x-auto pb-1 items-center"
+          onScroll={(e) => {
+            if (state.recordings.length > 50) {
+              const nextStart = Math.max(0, Math.floor(e.currentTarget.scrollLeft / 188))
+              setVisibleStart(nextStart)
+            }
+          }}
+        >
+          <button
+            type="button"
+            onClick={handleImportFiles}
+            className="h-28 w-24 shrink-0 rounded-ctl border border-dashed border-line bg-ctl/40 flex flex-col items-center justify-center gap-1 text-xs font-medium text-muted hover:border-accent hover:text-fg transition-colors"
+          >
+            <Plus size={16} strokeWidth={ICON_STROKE} />
+            <span>+ New</span>
+          </button>
           {state.recordings.length === 0 ? (
             <div className="w-full flex flex-col items-center justify-center text-muted gap-1.5 py-6">
               <span className="text-xs">No recordings in your library yet</span>
-              <button
-                onClick={handleImportFiles}
-                className="text-xs text-accent underline hover:opacity-80"
-              >
+              <button onClick={handleImportFiles} className="text-xs text-accent underline hover:opacity-80">
                 Import video clips
               </button>
             </div>
           ) : (
-            state.recordings.map((rec) => {
+            (state.recordings.length > 50
+              ? state.recordings.slice(visibleStart, visibleStart + 24)
+              : state.recordings
+            ).map((rec) => {
               const isHovered = hoveredCardId === rec.id
               const isRenaming = renamingId === rec.id
               const isMissing = rec.missing
@@ -336,10 +415,7 @@ export const StudioCenterStage: React.FC<StudioCenterStageProps> = ({
                           autoFocus
                           className="w-full text-xs bg-panel border border-accent rounded px-1 py-0.5 text-fg outline-none"
                         />
-                        <button
-                          onClick={() => handleCommitRename(rec.id)}
-                          className="p-1 text-ok hover:text-ok/80"
-                        >
+                        <button onClick={() => handleCommitRename(rec.id)} className="p-1 text-ok hover:text-ok/80">
                           <Check size={12} strokeWidth={ICON_STROKE} />
                         </button>
                       </div>
@@ -358,11 +434,12 @@ export const StudioCenterStage: React.FC<StudioCenterStageProps> = ({
                             onClick={() => void handleLocate(rec.id)}
                             className="rounded bg-danger/15 px-1.5 py-0.5 text-[11px] font-medium text-danger hover:bg-danger/25"
                           >
-                            Locate
+                            Locate file
                           </button>
                         ) : (
                           <button
                             onClick={() => handleStartRename(rec)}
+                            aria-label={`Rename ${rec.name}`}
                             className="opacity-0 group-hover:opacity-100 text-muted hover:text-fg p-0.5"
                           >
                             <Edit size={12} strokeWidth={ICON_STROKE} />

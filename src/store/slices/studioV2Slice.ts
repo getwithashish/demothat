@@ -67,20 +67,22 @@ export const useStudioV2Store = create<StudioV2Store>((set, get) => ({
       return () => {}
     }
 
+    set({ isInitialized: false })
     const { studioV2 } = window.electronAPI
 
     try {
-      const [initialState, urls, flags] = await Promise.all([
-        studioV2.getState(),
+      const initialState = await studioV2.getState()
+      set({
+        state: initialState ?? defaultState,
+        isInitialized: true,
+      })
+      const [urls, flags] = await Promise.all([
         studioV2.getLoopbackUrls().catch(() => null),
         studioV2.getFeatureFlags().catch(() => ({ ...DEFAULT_FEATURE_FLAGS })),
       ])
-
       set({
-        state: initialState ?? defaultState,
         loopbackUrls: urls,
         featureFlags: flags ?? { ...DEFAULT_FEATURE_FLAGS },
-        isInitialized: true,
       })
     } catch {
       set({ isInitialized: true })

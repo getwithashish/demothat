@@ -19,18 +19,25 @@ const AUTO_SAVE_INTERVALS = [
 ]
 
 export function GeneralTab() {
-  const { featureFlags, dispatch: dispatchStudio } = useStudioV2Store()
+  const { featureFlags, dispatch: dispatchStudio, init: initStudioV2 } = useStudioV2Store()
   const [startMode, setStartMode] = useState<string>('edit')
   const [hideStudio, setHideStudio] = useState<boolean>(false)
 
   useEffect(() => {
+    let cleanup: (() => void) | undefined
+    void initStudioV2().then((c) => {
+      cleanup = c
+    })
     void window.electronAPI.getSetting(START_MODE_SETTINGS_KEY).then((v) => {
-      if (typeof v === 'string') setStartMode(v)
+      if (v === 'dock' || v === 'edit' || v === 'studio') setStartMode(v)
     })
     void window.electronAPI.getSetting(HIDE_STUDIO_SETTINGS_KEY).then((v) => {
       if (typeof v === 'boolean') setHideStudio(v)
     })
-  }, [])
+    return () => {
+      cleanup?.()
+    }
+  }, [initStudioV2])
 
   const handleStartModeChange = (val: string) => {
     setStartMode(val)
@@ -123,8 +130,8 @@ export function GeneralTab() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent align="end">
-                    <SelectItem value="dock">Dock (Record)</SelectItem>
-                    <SelectItem value="edit">Editor</SelectItem>
+                    <SelectItem value="dock">Dock</SelectItem>
+                    <SelectItem value="edit">Edit</SelectItem>
                     <SelectItem value="studio">Studio</SelectItem>
                   </SelectContent>
                 </Select>

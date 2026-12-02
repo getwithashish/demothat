@@ -81,12 +81,13 @@ describe('StudioPipeline', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     spawnMock.mockImplementation(() => {
-      const p = new EventEmitter() as any
-      p.stdout = Object.assign(new EventEmitter(), { destroy: vi.fn() })
-      p.stderr = Object.assign(new EventEmitter(), { destroy: vi.fn() })
-      p.stdin = { writable: false, write: vi.fn(), destroy: vi.fn() }
-      p.kill = vi.fn(() => {
-        setImmediate(() => p.emit('close', 0))
+      const p = Object.assign(new EventEmitter(), {
+        stdout: Object.assign(new EventEmitter(), { destroy: vi.fn() }),
+        stderr: Object.assign(new EventEmitter(), { destroy: vi.fn() }),
+        stdin: { writable: false, write: vi.fn(), destroy: vi.fn() },
+        kill: vi.fn(() => {
+          setImmediate(() => p.emit('close', 0))
+        }),
       })
       return p
     })
@@ -183,7 +184,12 @@ describe('StudioPipeline', () => {
     await pipeline.playRecording('/tmp/clip.mp4', 'rec-drop')
 
     // Simulate drop events by calling internal method directly
-    const p = pipeline as any
+    const p = pipeline as unknown as {
+      _onDropEvent: () => void
+      _trackFrame: () => void
+      frameWindow: number[]
+      config: { content: string }
+    }
     for (let i = 0; i < 100; i++) p._onDropEvent()
     // Simulate very few actual frames tracked
     p.frameWindow = [Date.now() - 100] // almost empty window
@@ -202,7 +208,7 @@ describe('StudioPipeline', () => {
     // Allow a few clock ticks
     await new Promise((r) => setTimeout(r, 80))
     expect(snapshots.length).toBeGreaterThan(0)
-    const snap = snapshots[0] as any
+    const snap = snapshots[0] as Record<string, unknown>
     expect(snap).toHaveProperty('positionMs')
     expect(snap).toHaveProperty('capturedAtMonotonicMs')
   })
@@ -218,7 +224,7 @@ describe('StudioPipeline', () => {
   it('receiveWorkerFrame() forwards to camera sink when webcam is active', async () => {
     await pipeline.start()
     // Manually set current source to webcam
-    const p = pipeline as any
+    const p = pipeline as unknown as { currentSource: { kind: string } }
     p.currentSource = { kind: 'webcam' }
     const frame = Buffer.alloc(1920 * 1080 * 4)
     pipeline.receiveWorkerFrame(frame, 1920, 1080)

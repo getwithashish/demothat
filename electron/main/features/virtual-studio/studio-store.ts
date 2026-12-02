@@ -1327,6 +1327,18 @@ export class StudioStore {
     }
   }
 
+  public applyEffectsFallbackSync(recordingId?: string | null): void {
+    this.applyActionNow({ type: 'output/set-content', content: 'raw' })
+    if (recordingId) {
+      this.applyActionNow({
+        type: 'recording/set-effects-cache',
+        id: recordingId,
+        status: 'failed',
+        fallbackNotice: true,
+      })
+    }
+  }
+
   public addOrUpdateRecording(rec: Recording, addToPlaylist = false): Promise<StudioState> {
     return this.dispatch({ type: 'recording/add', recording: rec, addToPlaylist })
   }
@@ -1642,3 +1654,7 @@ export class StudioStore {
 }
 
 export const studioStore = new StudioStore()
+
+export function createStudioStore(options?: StudioStoreOptions): StudioStore {
+  return new StudioStore(options)
+}

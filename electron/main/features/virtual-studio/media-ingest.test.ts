@@ -684,7 +684,18 @@ describe.skipIf(realFfmpegPath === null)('MediaIngestService (real ffmpeg)', () 
 
     const thumbProbe = spawnSync(
       realFfmpegPath as string,
-      ['-hide_banner', '-loglevel', 'info', '-i', rec.thumbnailPath, '-vf', 'signalstats,metadata=print', '-f', 'null', '-'],
+      [
+        '-hide_banner',
+        '-loglevel',
+        'info',
+        '-i',
+        rec.thumbnailPath,
+        '-vf',
+        'signalstats,metadata=print',
+        '-f',
+        'null',
+        '-',
+      ],
       { encoding: 'utf8' },
     )
     const thumbStats = parseSignalStatsFrames(thumbProbe.stderr ?? '')

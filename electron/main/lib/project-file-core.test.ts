@@ -639,7 +639,9 @@ describe('studioState optional .dthat integration', () => {
 
     const extractDir = path.join(root, 'webcam-extract')
     const restored = restoreProjectPaths(prepared.project, extractDir)
-    expect(restored.studioState!.recordings[0].webcamVideoPath).toBe(path.join(extractDir, 'media', 'studio-webcam.mp4'))
+    expect(restored.studioState!.recordings[0].webcamVideoPath).toBe(
+      path.join(extractDir, 'media', 'studio-webcam.mp4'),
+    )
 
     // Untrusted external/traversal webcamVideoPath is stripped on restore
     const forged = structuredClone(prepared.project)

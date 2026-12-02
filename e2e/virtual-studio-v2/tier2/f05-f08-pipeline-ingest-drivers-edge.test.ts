@@ -81,7 +81,7 @@ interface MediaIngestAdapter {
   dispose?: () => Promise<void> | void
 }
 
-async function createIsolatedStore(env: IsolatedTestEnv): Promise<StudioStoreLike> {
+async function _createIsolatedStore(env: IsolatedTestEnv): Promise<StudioStoreLike> {
   const storeMod = await importAppModule<Record<string, unknown>>(APP_MODULES.M2.studioStore, 'M2')
   const options = {
     userDataDir: env.userDataDir,
@@ -111,7 +111,9 @@ function resolveMediaIngestAdapter(
 ): MediaIngestAdapter {
   const serviceDeps: Record<string, unknown> = {
     ...(opts.store ? { store: opts.store } : {}),
-    ...(opts.userDataDir ? { userDataDir: opts.userDataDir, mediaDir: path.join(opts.userDataDir, 'studio-media') } : {}),
+    ...(opts.userDataDir
+      ? { userDataDir: opts.userDataDir, mediaDir: path.join(opts.userDataDir, 'studio-media') }
+      : {}),
     ...(opts.demothatDir ? { demothatDir: opts.demothatDir } : {}),
   }
   const createFn = mediaMod.createMediaIngest as ((o?: Record<string, unknown>) => Record<string, unknown>) | undefined
@@ -131,9 +133,7 @@ function resolveMediaIngestAdapter(
     (mediaMod.importMedia as MediaIngestAdapter['ingest'] | undefined)
 
   if (typeof rawIngest !== 'function') {
-    throw new Error(
-      'media-ingest.ts must export ingestMedia/importMedia or MediaIngest/MediaIngestService/mediaIngest',
-    )
+    throw new Error('media-ingest.ts must export ingestMedia/importMedia or MediaIngest/MediaIngestService/mediaIngest')
   }
 
   const rawLocate =

@@ -158,8 +158,17 @@ export const useAllRegions = () =>
 // Keep `isDirty` in sync with the tracked fields, derive the header's save
 // status from it, and mirror the dirty flag to the main process, which needs to
 // know before replacing the session with a new project.
-useEditorStore.subscribe((state) => {
+useEditorStore.subscribe((state, prevState) => {
+  if (state.isDirty && !prevState.isDirty) return
   const dirty = projectIsDirty(state)
+  const prevDirty = projectIsDirty(prevState)
+  if (
+    dirty === prevDirty &&
+    state.currentProjectPath === prevState.currentProjectPath &&
+    state.saveStatus === prevState.saveStatus
+  ) {
+    return
+  }
   const saveStatus = deriveSaveStatus(state, dirty)
   if (dirty === state.isDirty && saveStatus === state.saveStatus) return
   useEditorStore.setState({ isDirty: dirty, saveStatus })

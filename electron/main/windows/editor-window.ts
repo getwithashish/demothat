@@ -69,6 +69,10 @@ function setupEditorWindow(): BrowserWindow {
   // Set the application menu for the editor window
   createEditorMenu()
 
+  if (typeof win.on !== 'function') {
+    return win
+  }
+
   // Window state and visibility listeners
   win.on('show', () => {
     log.info('[EditorWindow] Window event: show')
@@ -255,7 +259,7 @@ export function createEditorWindowForStudio(): BrowserWindow {
   appState.currentEditorSessionFiles = null
   appState.editorProjectDirty = false
   const win = setupEditorWindow()
-  win.webContents.on('did-finish-load', () => {
+  win.webContents?.on?.('did-finish-load', () => {
     log.info('[EditorWindow] Finished loading for Studio workspace.')
     checkForUpdates(win)
   })

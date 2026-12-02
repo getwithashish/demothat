@@ -450,7 +450,9 @@ export class MediaIngestService {
     this.showOpenDialogOverride = deps.showOpenDialog
     this.getDialogParentOverride = deps.getDialogParent
     this.nowMs = deps.nowMs ?? (() => Date.now())
-    this.queue = new AsyncConcurrencyQueue(Math.max(1, deps.maxConcurrentTranscodes ?? DEFAULT_MAX_CONCURRENT_TRANSCODES))
+    this.queue = new AsyncConcurrencyQueue(
+      Math.max(1, deps.maxConcurrentTranscodes ?? DEFAULT_MAX_CONCURRENT_TRANSCODES),
+    )
   }
 
   private getStore(): StudioStore {
@@ -479,7 +481,8 @@ export class MediaIngestService {
     if (this.showOpenDialogOverride) {
       return this.showOpenDialogOverride(options)
     }
-    const parent = this.getDialogParentOverride?.() ?? BrowserWindow.getFocusedWindow() ?? appState.editorWin ?? undefined
+    const parent =
+      this.getDialogParentOverride?.() ?? BrowserWindow.getFocusedWindow() ?? appState.editorWin ?? undefined
     return parent && !parent.isDestroyed() ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options)
   }
 
@@ -501,7 +504,7 @@ export class MediaIngestService {
   }
 
   public async waitForIdle(): Promise<void> {
-    while (true) {
+    for (;;) {
       const pending: Array<Promise<MediaIngestResult>> = []
       for (const entry of this.jobsByRecordingId.values()) {
         if (entry.inFlightPromise) {
@@ -1067,6 +1070,10 @@ export class MediaIngestService {
     return results
   }
 
+  public async ingestMedia(filePaths?: string[], options: ImportMediaOptions = {}): Promise<MediaIngestResult[]> {
+    return this.importMedia(filePaths, { awaitCompletion: true, ...options })
+  }
+
   public async ingestRecordedSession(session: StudioRecordingSessionInput): Promise<MediaIngestResult> {
     const store = this.getStore()
     await store.ensureLoaded()
@@ -1210,7 +1217,8 @@ export class MediaIngestService {
     }
 
     const { resolvedPath } = validation
-    const managedFilePath = await this.stageIntoManagedStorage(recordingId, resolvedPath, true)
+    const managedFilePath =
+      optionalPath !== undefined ? resolvedPath : await this.stageIntoManagedStorage(recordingId, resolvedPath, true)
     const mediaDir = this.resolveMediaDir()
 
     this.jobsByRecordingId.set(recordingId, {
@@ -1265,6 +1273,10 @@ export class MediaIngestService {
 }
 
 export const mediaIngest = new MediaIngestService()
+export const MediaIngest = MediaIngestService
+export function createMediaIngest(deps: MediaIngestDependencies = {}): MediaIngestService {
+  return new MediaIngestService(deps)
+}
 
 export function importMedia(filePaths?: string[], options?: ImportMediaOptions): Promise<MediaIngestResult[]> {
   return mediaIngest.importMedia(filePaths, options)
@@ -1288,6 +1300,11 @@ export function subscribeIngestProgress(cb: IngestProgressListener): () => void 
 
 export function getActiveIngestJobs(): MediaIngestJob[] {
   return mediaIngest.getActiveIngestJobs()
+}
+
+export async function startStudioRecording(): Promise<void> {
+  const mod = await import('../recording-manager')
+  mod.startStudioRecording()
 }
 
 export function waitForIngestIdle(): Promise<void> {

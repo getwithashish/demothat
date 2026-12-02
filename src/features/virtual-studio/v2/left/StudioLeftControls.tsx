@@ -1,28 +1,12 @@
 import * as React from 'react'
-import {
-  Video,
-  Microphone,
-  Lock,
-  Check,
-  AlertTriangle,
-} from 'tabler-icons-react'
+import { Video, Microphone, Lock, Check, AlertTriangle } from 'tabler-icons-react'
 import { useStudioV2Store } from '../../../../store/slices/studioV2Slice'
 import { useDeviceManager } from '../../../../hooks/useDeviceManager'
 import { SegmentedControl } from '../../../../components/ui/segmented-control'
 import { Slider } from '../../../../components/ui/slider'
 import { Switch } from '../../../../components/ui/switch'
-import {
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectContent,
-  SelectItem,
-} from '../../../../components/ui/select'
-import {
-  Disclosure,
-  DisclosureTrigger,
-  DisclosureContent,
-} from '../../../../components/ui/disclosure'
+import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '../../../../components/ui/select'
+import { Disclosure, DisclosureTrigger, DisclosureContent } from '../../../../components/ui/disclosure'
 import { isStudioSetupComplete } from '../../../../../shared/virtual-studio-utils'
 import { ICON_STROKE } from '../../../../components/ui/icons'
 import { cn } from '../../../../lib/utils'
@@ -32,15 +16,17 @@ export interface StudioLeftControlsProps {
   onOpenSetupTray?: () => void
 }
 
-export const StudioLeftControls: React.FC<StudioLeftControlsProps> = ({
-  className,
-  onOpenSetupTray,
-}) => {
+export const StudioLeftControls: React.FC<StudioLeftControlsProps> = ({ className, onOpenSetupTray }) => {
   const { state, dispatch } = useStudioV2Store()
   const { webcams, mics, isInitializing } = useDeviceManager()
 
   const setupComplete = isStudioSetupComplete(state.setup)
-  const isLocked = !setupComplete && !state.setup.skipped
+  const isLocked = !setupComplete
+  const completedSetupSteps = [
+    state.setup.steps.driver,
+    state.setup.steps.permissions,
+    state.setup.steps.tested,
+  ].filter(Boolean).length
 
   // ── Handlers ─────────────────────────────────────────────────────────────
 
@@ -244,24 +230,25 @@ export const StudioLeftControls: React.FC<StudioLeftControlsProps> = ({
               <button
                 id="studio-setup-pill-trigger"
                 onClick={onOpenSetupTray}
-                className="mt-1 flex items-center justify-center gap-1.5 rounded-ctl bg-warning/10 py-1.5 text-xs font-medium text-warning transition-colors hover:bg-warning/20"
+                className="mt-1 flex flex-col items-center justify-center gap-0.5 rounded-ctl bg-warning/10 py-1.5 px-2 text-xs font-medium text-warning transition-colors hover:bg-warning/20"
               >
-                <Lock size={12} strokeWidth={ICON_STROKE} />
-                Finish setup to go live
+                <span className="flex items-center gap-1.5">
+                  <Lock size={12} strokeWidth={ICON_STROKE} />
+                  {`Finish setup, ${completedSetupSteps}/3`}
+                </span>
+                <span className="text-[11px] opacity-85">Finish setup to go live</span>
               </button>
             )}
           </div>
 
           {/* Advanced A/V Sync Disclosure */}
           <Disclosure className="mt-1">
-            <DisclosureTrigger className="text-xs text-muted hover:text-fg">
-              Advanced (A/V Sync)
-            </DisclosureTrigger>
+            <DisclosureTrigger className="text-xs text-muted hover:text-fg">Advanced</DisclosureTrigger>
             <DisclosureContent className="pt-2">
               <Slider
                 label="A/V Lip Sync"
-                min={-500}
-                max={500}
+                min={-2000}
+                max={3000}
                 step={10}
                 value={state.output.avSyncMs}
                 onChange={handleAvSyncChange}

@@ -73,7 +73,7 @@ describe('LoopbackPreviewServer', () => {
     expect(srv.getToken().length).toBeGreaterThanOrEqual(32)
   })
 
-  it('rejects requests with no token with 403', async () => {
+  it('rejects requests with no token with 401', async () => {
     await srv.start()
     const statusCode = await new Promise<number>((resolve) => {
       http.get(`http://127.0.0.1:${srv.getPort()}/preview.mjpg`, (res) => {
@@ -81,10 +81,10 @@ describe('LoopbackPreviewServer', () => {
         res.resume()
       })
     })
-    expect(statusCode).toBe(403)
+    expect(statusCode).toBe(401)
   })
 
-  it('rejects requests with wrong token with 403', async () => {
+  it('rejects requests with wrong token with 401', async () => {
     await srv.start()
     const statusCode = await new Promise<number>((resolve) => {
       http.get(`http://127.0.0.1:${srv.getPort()}/preview.mjpg?token=badtoken`, (res) => {
@@ -92,19 +92,16 @@ describe('LoopbackPreviewServer', () => {
         res.resume()
       })
     })
-    expect(statusCode).toBe(403)
+    expect(statusCode).toBe(401)
   })
 
   it('returns 404 for unknown paths with valid token', async () => {
     await srv.start()
     const statusCode = await new Promise<number>((resolve) => {
-      http.get(
-        `http://127.0.0.1:${srv.getPort()}/unknown.path?token=${srv.getToken()}`,
-        (res) => {
-          resolve(res.statusCode ?? 0)
-          res.resume()
-        },
-      )
+      http.get(`http://127.0.0.1:${srv.getPort()}/unknown.path?token=${srv.getToken()}`, (res) => {
+        resolve(res.statusCode ?? 0)
+        res.resume()
+      })
     })
     expect(statusCode).toBe(404)
   })

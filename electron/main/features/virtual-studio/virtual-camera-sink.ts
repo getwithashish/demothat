@@ -405,6 +405,13 @@ export class VirtualCameraSink {
       log.info(`[VirtualCameraSink] Spawning Linux FFmpeg sink -> ${device}: ${ffmpegPath} ${args.join(' ')}`)
       const proc = spawn(ffmpegPath, args)
 
+      proc.on('error', (err) => {
+        log.warn('[VirtualCameraSink] FFmpeg process error:', err.message)
+        if (this.ffmpegProcess === proc) {
+          this.ffmpegProcess = null
+        }
+      })
+
       proc.stdin.on('error', (err) => {
         log.warn('[VirtualCameraSink] Linux stdin pipe error:', err.message)
       })

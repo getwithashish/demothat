@@ -47,15 +47,7 @@ const STEP_LABELS = [
 
 // ─── Step subcomponents ───────────────────────────────────────────────────────
 
-function StepDot({
-  index,
-  current,
-  done,
-}: {
-  index: number
-  current: SetupStep
-  done: boolean
-}) {
+function StepDot({ index, current, done }: { index: number; current: SetupStep; done: boolean }) {
   const isActive = index === current
 
   return (
@@ -86,15 +78,7 @@ function getOsDriverInstructions(os: StudioOS): string {
 
 // ─── Step 1: Drivers ─────────────────────────────────────────────────────────
 
-function DriverStep({
-  os,
-  onNext,
-  driverDone,
-}: {
-  os: StudioOS
-  onNext: () => void
-  driverDone: boolean
-}) {
+function DriverStep({ os, onNext, driverDone }: { os: StudioOS; onNext: () => void; driverDone: boolean }) {
   const [checking, setChecking] = React.useState(false)
   const [installing, setInstalling] = React.useState(false)
   const [result, setResult] = React.useState<DriverAuditStatus | null>(null)
@@ -105,17 +89,15 @@ function DriverStep({
     setChecking(true)
     setInstallMsg(null)
     try {
-      const [status, verified] = await Promise.all([
-        window.electronAPI?.studioV2?.checkDrivers?.(),
-        window.electronAPI?.studioV2?.verifySetupStep?.('driver'),
-      ])
+      const status = await window.electronAPI?.studioV2?.checkDrivers?.()
       if (status) {
         setResult(status as DriverAuditStatus)
-        const done =
-          Boolean(verified?.steps?.driver) ||
-          (status.cameraDriverInstalled && status.micDriverInstalled)
-        if (done) {
-          void dispatch({ type: 'setup/set-step', step: 'driver', completed: true })
+        if (status.cameraDriverInstalled || status.micDriverInstalled) {
+          const verified = await window.electronAPI?.studioV2?.verifySetupStep?.('driver')
+          const done = Boolean(verified?.steps?.driver) || (status.cameraDriverInstalled && status.micDriverInstalled)
+          if (done) {
+            void dispatch({ type: 'setup/set-step', step: 'driver', completed: true })
+          }
         }
       }
     } catch {
@@ -162,8 +144,7 @@ function DriverStep({
       <div className="rounded-lg border border-line bg-ctl p-3 flex flex-col gap-2">
         {checking && (
           <span className="flex items-center gap-2 text-[11px] text-muted">
-            <Loader2 size={12} strokeWidth={ICON_STROKE} className="animate-spin" /> Checking
-            drivers…
+            <Loader2 size={12} strokeWidth={ICON_STROKE} className="animate-spin" /> Checking drivers…
           </span>
         )}
         {!checking && result && (
@@ -171,37 +152,21 @@ function DriverStep({
             <StatusRow label="Virtual Camera" ok={result.cameraDriverInstalled} />
             <StatusRow label="Virtual Microphone" ok={result.micDriverInstalled} />
             {result.limitations && result.limitations.length > 0 && (
-              <p className="text-[11px] text-warning mt-1 leading-relaxed">
-                {result.limitations.join(' ')}
-              </p>
+              <p className="text-[11px] text-warning mt-1 leading-relaxed">{result.limitations.join(' ')}</p>
             )}
           </>
         )}
       </div>
 
-      {installMsg && (
-        <p className="text-[11px] text-muted bg-ctl rounded-md px-3 py-2 leading-relaxed">
-          {installMsg}
-        </p>
-      )}
+      {installMsg && <p className="text-[11px] text-muted bg-ctl rounded-md px-3 py-2 leading-relaxed">{installMsg}</p>}
 
       <div className="flex gap-2">
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={handleCheck}
-          disabled={checking}
-          className="gap-1 text-[11px]"
-        >
-          <RefreshDot size={ICON_SIZE - 2} strokeWidth={ICON_STROKE} />
-          Re-check
-        </Button>
         {!driversOk && (
           <Button
             variant="primary"
             size="sm"
             onClick={handleInstall}
-            disabled={installing || checking}
+            disabled={installing}
             className="gap-1 text-[11px]"
           >
             {installing ? (
@@ -212,6 +177,10 @@ function DriverStep({
             Install
           </Button>
         )}
+        <Button variant="secondary" size="sm" onClick={handleCheck} disabled={checking} className="gap-1 text-[11px]">
+          <RefreshDot size={ICON_SIZE - 2} strokeWidth={ICON_STROKE} />
+          Re-check
+        </Button>
         <Button
           variant={driversOk || driverDone ? 'primary' : 'secondary'}
           size="sm"
@@ -228,13 +197,7 @@ function DriverStep({
 
 // ─── Step 2: Permissions ─────────────────────────────────────────────────────
 
-function PermissionsStep({
-  onBack,
-  onNext,
-}: {
-  onBack: () => void
-  onNext: () => void
-}) {
+function PermissionsStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
   const [checking, setChecking] = React.useState(false)
   const [cameraOk, setCameraOk] = React.useState(false)
   const [micOk, setMicOk] = React.useState(false)
@@ -249,9 +212,9 @@ function PermissionsStep({
       }
       setCameraOk(true)
       setMicOk(true)
-      await window.electronAPI?.studioV2?.verifySetupStep?.('permissions')
-      await dispatch({ type: 'setup/set-step', step: 'permissions', completed: true })
       onNext()
+      void window.electronAPI?.studioV2?.verifySetupStep?.('permissions')
+      void dispatch({ type: 'setup/set-step', step: 'permissions', completed: true })
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
       setCameraOk(!msg.toLowerCase().includes('video'))
@@ -265,15 +228,13 @@ function PermissionsStep({
     <div className="flex flex-col gap-4">
       <div className="text-sm text-fg font-medium">{STEP_LABELS[1]}</div>
       <p className="text-[11px] text-muted leading-relaxed">
-        Grant the app access to your camera and microphone so it can capture and pass through your
-        devices.
+        Grant the app access to your camera and microphone so it can capture and pass through your devices.
       </p>
 
       <div className="rounded-lg border border-line bg-ctl p-3 flex flex-col gap-2">
         {checking ? (
           <span className="flex items-center gap-2 text-[11px] text-muted">
-            <Loader2 size={12} strokeWidth={ICON_STROKE} className="animate-spin" /> Requesting
-            permissions…
+            <Loader2 size={12} strokeWidth={ICON_STROKE} className="animate-spin" /> Requesting permissions…
           </span>
         ) : (
           <>
@@ -347,15 +308,13 @@ function TestStep({ onBack, onDone }: { onBack: () => void; onDone: () => void }
     <div className="flex flex-col gap-4">
       <div className="text-sm text-fg font-medium">{STEP_LABELS[2]}</div>
       <p className="text-[11px] text-muted leading-relaxed">
-        Select &ldquo;DemoThat Virtual Camera&rdquo; and &ldquo;DemoThat Virtual Mic&rdquo; in Zoom,
-        Meet, or OBS, then confirm below.
+        Select &ldquo;DemoThat Virtual Camera&rdquo; and &ldquo;DemoThat Virtual Mic&rdquo; in Zoom, Meet, or OBS, then
+        confirm below.
       </p>
 
       <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-ctl border border-line">
         {streamError ? (
-          <div className="absolute inset-0 flex items-center justify-center text-[11px] text-danger">
-            {streamError}
-          </div>
+          <div className="absolute inset-0 flex items-center justify-center text-[11px] text-danger">{streamError}</div>
         ) : (
           <video ref={videoRef} autoPlay muted playsInline className="h-full w-full object-cover" />
         )}
@@ -370,12 +329,7 @@ function TestStep({ onBack, onDone }: { onBack: () => void; onDone: () => void }
           <ArrowLeft size={ICON_SIZE - 2} strokeWidth={ICON_STROKE} />
           Back
         </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={() => void handleDone()}
-          className="ml-auto gap-1 text-[11px]"
-        >
+        <Button variant="primary" size="sm" onClick={() => void handleDone()} className="ml-auto gap-1 text-[11px]">
           <Check size={ICON_SIZE - 2} strokeWidth={ICON_STROKE} />
           Finish Setup
         </Button>
@@ -403,27 +357,59 @@ function StatusRow({ label, ok }: { label: string; ok: boolean }) {
 
 export const StudioSetupTray: React.FC<StudioSetupTrayProps> = ({ open, isOpen, onClose }) => {
   const effectiveOpen = Boolean(open ?? isOpen)
-  const { state, dispatch, init, isInitialized } = useStudioV2Store()
+  const { state, dispatch, init } = useStudioV2Store()
   const [currentStep, setCurrentStep] = React.useState<SetupStep>(0)
   const [showConfetti, setShowConfetti] = React.useState(false)
+  const [synced, setSynced] = React.useState(false)
 
   React.useEffect(() => {
-    if (!effectiveOpen || isInitialized) return
-    void init()
-  }, [effectiveOpen, isInitialized, init])
+    if (!effectiveOpen) {
+      setSynced(false)
+      return
+    }
+    let mounted = true
+    let cleanup: (() => void) | undefined
+    setSynced(false)
+    void init().then((c) => {
+      cleanup = c
+      if (mounted) setSynced(true)
+    })
+    return () => {
+      mounted = false
+      cleanup?.()
+    }
+  }, [effectiveOpen, init])
+
+  React.useEffect(() => {
+    if (!effectiveOpen) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [effectiveOpen, onClose])
 
   const stepsDone = state?.setup?.steps ?? { driver: false, permissions: false, tested: false }
   const { driver: driverDone, permissions: permDone, tested: testedDone } = stepsDone
   const allReady = isStudioSetupComplete(state.setup)
+  const didPickInitialStepRef = React.useRef(false)
 
-  // Auto-advance to first incomplete step when tray opens
+  // Auto-advance to first incomplete step once fresh state is loaded on open
   React.useEffect(() => {
-    if (!effectiveOpen) return
-    if (!driverDone) return setCurrentStep(0)
-    if (!permDone) return setCurrentStep(1)
-    if (!testedDone) return setCurrentStep(2)
-    setCurrentStep(2)
-  }, [effectiveOpen, driverDone, permDone, testedDone])
+    if (!effectiveOpen || !synced) {
+      didPickInitialStepRef.current = false
+      return
+    }
+    if (didPickInitialStepRef.current) return
+    didPickInitialStepRef.current = true
+    if (!driverDone) setCurrentStep(0)
+    else if (!permDone) setCurrentStep(1)
+    else if (!testedDone) setCurrentStep(2)
+    else setCurrentStep(2)
+  }, [effectiveOpen, synced, driverDone, permDone, testedDone])
 
   const handleDone = React.useCallback(() => {
     setShowConfetti(true)
@@ -445,11 +431,7 @@ export const StudioSetupTray: React.FC<StudioSetupTrayProps> = ({ open, isOpen, 
   return (
     <>
       {/* Backdrop */}
-      <div
-        className="fixed inset-0 z-50 bg-bg/60 backdrop-blur-sm"
-        onClick={onClose}
-        aria-hidden="true"
-      />
+      <div className="fixed inset-0 z-50 bg-bg/60 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
 
       {/* Panel */}
       <div
@@ -482,13 +464,25 @@ export const StudioSetupTray: React.FC<StudioSetupTrayProps> = ({ open, isOpen, 
           </div>
 
           {/* Step dots */}
-          <div className="flex items-center gap-2 border-b border-line px-5 py-3">
+          <div
+            role="tablist"
+            aria-label="Setup steps"
+            className="flex items-center gap-2 border-b border-line px-5 py-3"
+          >
             {steps.map((s, i) => (
               <React.Fragment key={s.label}>
-                <button
-                  type="button"
-                  className="flex items-center gap-1.5 text-left"
+                <div
+                  role="tab"
+                  tabIndex={0}
+                  aria-selected={i === currentStep}
+                  className="flex items-center gap-1.5 text-left cursor-pointer"
                   onClick={() => setCurrentStep(i as SetupStep)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setCurrentStep(i as SetupStep)
+                    }
+                  }}
                 >
                   <StepDot index={i} current={currentStep} done={s.done} />
                   <span
@@ -499,7 +493,7 @@ export const StudioSetupTray: React.FC<StudioSetupTrayProps> = ({ open, isOpen, 
                   >
                     {s.label}
                   </span>
-                </button>
+                </div>
                 {i < steps.length - 1 && <div className="flex-1 h-px bg-line" aria-hidden="true" />}
               </React.Fragment>
             ))}
@@ -507,22 +501,13 @@ export const StudioSetupTray: React.FC<StudioSetupTrayProps> = ({ open, isOpen, 
 
           {/* Step content */}
           <div className="px-5 py-5">
-            {currentStep === 0 && (
-              <DriverStep
-                os={state.setup.os}
-                onNext={() => setCurrentStep(1)}
-                driverDone={driverDone}
-              />
+            {synced && currentStep === 0 && (
+              <DriverStep os={state.setup.os} onNext={() => setCurrentStep(1)} driverDone={driverDone} />
             )}
-            {currentStep === 1 && (
-              <PermissionsStep
-                onBack={() => setCurrentStep(0)}
-                onNext={() => setCurrentStep(2)}
-              />
+            {synced && currentStep === 1 && (
+              <PermissionsStep onBack={() => setCurrentStep(0)} onNext={() => setCurrentStep(2)} />
             )}
-            {currentStep === 2 && (
-              <TestStep onBack={() => setCurrentStep(1)} onDone={handleDone} />
-            )}
+            {synced && currentStep === 2 && <TestStep onBack={() => setCurrentStep(1)} onDone={handleDone} />}
           </div>
 
           {/* Skip footer */}

@@ -36,10 +36,10 @@ function MiniHudV2() {
   const moonTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   const currentRec = state.playback.currentId
-    ? state.recordings.find((r) => r.id === state.playback.currentId) ?? null
+    ? (state.recordings.find((r) => r.id === state.playback.currentId) ?? null)
     : null
   const currentPlaylistItem = state.playback.currentId
-    ? state.playlist.find((p) => p.recordingId === state.playback.currentId) ?? null
+    ? (state.playlist.find((p) => p.recordingId === state.playback.currentId) ?? null)
     : null
 
   const isPlaying = state.playback.status === 'playing'
@@ -119,7 +119,7 @@ function MiniHudV2() {
   const idleLabel =
     idleSource.type === 'webcam'
       ? 'Webcam'
-      : state.recordings.find((r) => r.id === idleSource.recordingId)?.name ?? 'Recording'
+      : (state.recordings.find((r) => r.id === idleSource.recordingId)?.name ?? 'Recording')
 
   return (
     <main
@@ -304,7 +304,7 @@ function MiniHudV2() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          aria-label={`Set ${name} as idle`}
+                          aria-label={`Idle ${name}`}
                           title={`Set ${name} as idle`}
                           onClick={(e) => handleSetIdle(rec, e.currentTarget)}
                           className="h-6 w-6 rounded text-muted hover:text-fg"

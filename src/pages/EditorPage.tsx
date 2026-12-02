@@ -102,33 +102,46 @@ export function EditorPage() {
       ? `${formatTime(duration, true)} · ${videoDimensions.width}\u00d7${videoDimensions.height}`
       : null
   const { undo, redo } = useEditorStore.temporal.getState()
-  const { state: studioState, featureFlags, dispatch: dispatchStudio, init: initStudioV2, isInitialized: isStudioV2Init } = useStudioV2Store()
+  const { state: studioState, featureFlags, dispatch: dispatchStudio, init: initStudioV2 } = useStudioV2Store()
   const [setupTrayOpen, setSetupTrayOpen] = useState(false)
   const [hideStudio, setHideStudio] = useState(false)
+  const [hasSyncedStudio, setHasSyncedStudio] = useState(false)
   const autoOpenedSetupRef = useRef(false)
   const isStudioMode = Boolean(featureFlags.virtualStudioV2 && !hideStudio && studioState.ui.mode === 'studio')
 
   useEffect(() => {
+    let mounted = true
     let cleanup: (() => void) | undefined
     void initStudioV2().then((c) => {
       cleanup = c
+      if (mounted) setHasSyncedStudio(true)
+      // Re-verify driver readiness on launch if setup was previously completed
+      const st = useStudioV2Store.getState().state
+      if (isStudioSetupComplete(st.setup)) {
+        void window.electronAPI?.studioV2?.checkDrivers?.().then((audit) => {
+          if (audit && (!audit.cameraDriverInstalled || !audit.micDriverInstalled)) {
+            void dispatchStudio({ type: 'setup/set-step', step: 'driver', completed: false })
+          }
+        })
+      }
     })
     void window.electronAPI?.getSetting?.(HIDE_STUDIO_SETTINGS_KEY).then((val) => {
-      setHideStudio(Boolean(val))
+      if (mounted) setHideStudio(Boolean(val))
     })
     return () => {
+      mounted = false
       cleanup?.()
     }
-  }, [initStudioV2])
+  }, [initStudioV2, dispatchStudio])
 
   // Auto-open setup tray once on first Studio open if setup is incomplete and not skipped
   useEffect(() => {
-    if (!isStudioV2Init || !isStudioMode || hideStudio || autoOpenedSetupRef.current) return
+    if (!hasSyncedStudio || !isStudioMode || hideStudio || autoOpenedSetupRef.current) return
     if (!isStudioSetupComplete(studioState.setup) && !studioState.setup.skipped) {
       autoOpenedSetupRef.current = true
       setSetupTrayOpen(true)
     }
-  }, [isStudioV2Init, isStudioMode, hideStudio, studioState.setup])
+  }, [hasSyncedStudio, isStudioMode, hideStudio, studioState.setup])
   const {
     isExporting,
     progress: exportProgress,
@@ -723,11 +736,8 @@ export function EditorPage() {
         />
 
         {/* Studio Workspace (kept mounted to preserve live streaming and clock) */}
-        {featureFlags.virtualStudioV2 && (
-          <StudioWorkspace
-            className={cn(!isStudioMode && 'hidden')}
-            onOpenSetupTray={() => setSetupTrayOpen(true)}
-          />
+        {featureFlags.virtualStudioV2 && !hideStudio && (
+          <StudioWorkspace className={cn(!isStudioMode && 'hidden')} onOpenSetupTray={() => setSetupTrayOpen(true)} />
         )}
 
         <div className={cn('flex flex-1 overflow-hidden', (isPreviewFullScreen || isStudioMode) && 'hidden')}>
@@ -898,9 +908,7 @@ export function EditorPage() {
       <EdCommandPalette isOpen={isCommandBarOpen} onClose={() => setIsCommandBarOpen(false)} />
 
       {/* Virtual Studio V2 Setup Tray */}
-      {featureFlags.virtualStudioV2 && (
-        <StudioSetupTray open={setupTrayOpen} onClose={() => setSetupTrayOpen(false)} />
-      )}
+      {featureFlags.virtualStudioV2 && <StudioSetupTray open={setupTrayOpen} onClose={() => setSetupTrayOpen(false)} />}
     </main>
   )
 }

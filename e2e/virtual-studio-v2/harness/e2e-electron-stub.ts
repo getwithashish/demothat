@@ -14,7 +14,10 @@ export const BrowserWindow = baseElectron.BrowserWindow
 export const nativeTheme = baseElectron.nativeTheme
 export const Tray = baseElectron.Tray
 export const Menu = baseElectron.Menu
-export const dialog = baseElectron.dialog
+export const dialog = {
+  ...baseElectron.dialog,
+  showMessageBox: async () => ({ response: 0, checkboxChecked: false }),
+}
 export const screen = baseElectron.screen
 export const systemPreferences = baseElectron.systemPreferences
 export const nativeImage = baseElectron.nativeImage

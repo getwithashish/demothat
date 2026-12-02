@@ -184,6 +184,15 @@ export const ED_ACTIONS: EdAction[] = [
     prompt: 'Adjust the microphone audio settings',
   },
   {
+    id: 'studio-play-playlist',
+    title: 'Play Studio playlist',
+    description: 'Start or manage the Virtual Studio playlist queue',
+    icon: Microphone,
+    group: 'suggested',
+    keywords: ['studio', 'playlist', 'play', 'queue', 'stream'],
+    prompt: 'Play the next clip in the Virtual Studio playlist',
+  },
+  {
     id: 'wand-custom',
     title: 'Custom edit…',
     description: 'Describe any edit in plain language',

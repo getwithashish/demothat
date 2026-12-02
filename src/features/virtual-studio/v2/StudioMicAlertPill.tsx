@@ -19,12 +19,13 @@ export const StudioMicAlertPill: React.FC<StudioMicAlertPillProps> = ({ classNam
   const speechStartRef = React.useRef<number | null>(null)
 
   // VAD condition:
-  // 1. Output mic is toggled ON
+  // 1. Virtual camera is live
   // 2. A recording is currently PLAYING (so audience hears clip audio, not speaker mic)
-  // 3. User is actively speaking (micLevel.speaking === true) for >= 800ms
+  // 3. User is actively speaking (micLevel.speaking === true) for >= 800ms while micLive is false
   // 4. Cooldown has elapsed
   const isPlayingRecording = state.playback.status === 'playing' && state.playback.currentId !== null
-  const isSpeakingNow = state.output.micOn && isPlayingRecording && micLevel.speaking
+  const isSpeakingNow =
+    state.output.cameraOn && micLevel.speaking && !micLevel.micLive && (compact || isPlayingRecording)
   const isCoolingDown = Date.now() < dismissedUntil
 
   React.useEffect(() => {
@@ -66,6 +67,8 @@ export const StudioMicAlertPill: React.FC<StudioMicAlertPillProps> = ({ classNam
     void dispatch({ type: 'playback/pause' })
     handleDismiss()
   }, [dispatch, handleDismiss])
+
+  if (!shouldShow) return null
 
   return (
     <div className={className} data-testid="studio-mic-alert-pill">

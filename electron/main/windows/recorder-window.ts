@@ -10,7 +10,7 @@ import { resetCursorScale } from '../features/cursor-manager'
 
 export function createRecorderWindow() {
   const primaryDisplay = screen.getPrimaryDisplay()
-  const { width: screenWidth, height: screenHeight } = primaryDisplay.workAreaSize
+  const { width: screenWidth, height: screenHeight } = primaryDisplay?.workAreaSize ?? { width: 1920, height: 1080 }
   const windowWidth = 900
   const windowHeight = 360
   const x = Math.round((screenWidth - windowWidth) / 2)

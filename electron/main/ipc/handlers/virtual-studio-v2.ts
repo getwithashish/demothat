@@ -19,7 +19,11 @@ import { studioStore } from '../../features/virtual-studio/studio-store'
 import { studioPipeline } from '../../features/virtual-studio/studio-pipeline'
 import { loopbackPreviewServer } from '../../features/virtual-studio/loopback-preview-server'
 import { mediaIngest } from '../../features/virtual-studio/media-ingest'
-import { checkVirtualDrivers, installVirtualDrivers, detectSetupSteps } from '../../features/virtual-studio/driver-setup'
+import {
+  checkVirtualDrivers,
+  installVirtualDrivers,
+  detectSetupSteps,
+} from '../../features/virtual-studio/driver-setup'
 import { getHudWindow, resizeHudWindow } from '../../windows/hud-window'
 import { createEditorWindowForStudio } from '../../windows/editor-window'
 import {
@@ -30,7 +34,7 @@ import {
   isFeatureFlagKey,
 } from '../../../../shared/feature-flags'
 import { SUPPORTED_STUDIO_VIDEO_EXTENSIONS } from '../../../../shared/virtual-studio-types'
-import { startRecording } from '../../features/recording-manager'
+import { startStudioRecording } from '../../features/recording-manager'
 
 const flagStore = new Store()
 
@@ -93,9 +97,11 @@ export function registerVirtualStudioV2Handlers(): void {
   })
 
   ipcMain.handle('studio-v2:dispatch', async (_event, action: StudioAction) => {
-    studioStore.dispatch(action)
+    if (!action || typeof action !== 'object' || typeof (action as { type?: unknown }).type !== 'string') {
+      throw new Error('Invalid StudioAction payload')
+    }
+    const state = await studioStore.dispatch(action)
     // Pipeline reactions to state-changing actions
-    const state = studioStore.getState()
     _syncPipelineWithState(state, action)
     return state
   })
@@ -182,18 +188,26 @@ export function registerVirtualStudioV2Handlers(): void {
 
   // ─── Studio recording (record into Studio library) ───────────────────────
 
-  ipcMain.handle('studio-v2:start-recording', async () => {
+  const handleStartStudioRecording = async () => {
     try {
-      await startRecording({ studioMode: true })
+      startStudioRecording()
     } catch (err) {
       log.error('[StudioV2IPC] start-recording error:', err)
     }
-  })
+  }
+  ipcMain.handle('studio-v2:start-recording', handleStartStudioRecording)
+  ipcMain.handle('studio-v2:start-studio-recording', handleStartStudioRecording)
 
   // ─── HUD size ────────────────────────────────────────────────────────────
 
-  ipcMain.handle('studio-v2:set-hud-expanded', (_event, expanded: boolean, heightPx?: number) => {
-    studioStore.dispatch({ type: 'ui/set-hud-expanded', expanded })
+  ipcMain.handle('studio-v2:set-hud-expanded', async (_event, expanded: boolean, heightPx?: number) => {
+    if (typeof expanded !== 'boolean') {
+      throw new Error('Invalid set-hud-expanded expanded flag')
+    }
+    if (heightPx !== undefined && (typeof heightPx !== 'number' || !Number.isFinite(heightPx) || heightPx <= 0)) {
+      throw new Error('Invalid set-hud-expanded heightPx')
+    }
+    await studioStore.dispatch({ type: 'ui/set-hud-expanded', expanded })
     const hudWin = getHudWindow()
     if (hudWin && !hudWin.isDestroyed()) {
       resizeHudWindow(expanded, heightPx)
@@ -251,6 +265,8 @@ export function registerVirtualStudioV2Handlers(): void {
 
   log.info('[StudioV2IPC] studio-v2 handlers registered.')
 }
+
+export const registerStudioV2Handlers = registerVirtualStudioV2Handlers
 
 // ─── Pipeline sync ───────────────────────────────────────────────────────────
 

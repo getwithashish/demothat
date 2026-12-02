@@ -11,10 +11,7 @@ export interface StudioWorkspaceProps {
   onOpenSetupTray?: () => void
 }
 
-export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
-  className,
-  onOpenSetupTray,
-}) => {
+export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({ className, onOpenSetupTray }) => {
   const { init, isInitialized } = useStudioV2Store()
 
   // Initialize store and IPC listeners on mount
@@ -29,18 +26,11 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   }, [init])
 
   if (!isInitialized) {
-    return (
-      <div className="flex-1 flex items-center justify-center bg-bg text-muted text-xs">
-        Loading Studio...
-      </div>
-    )
+    return <div className="flex-1 flex items-center justify-center bg-bg text-muted text-xs">Loading Studio...</div>
   }
 
   return (
-    <div
-      className={cn('relative flex-1 flex overflow-hidden bg-bg', className)}
-      data-testid="studio-workspace"
-    >
+    <div className={cn('relative flex-1 flex overflow-hidden bg-bg', className)} data-testid="studio-workspace">
       {/* Column 1: Left Settings Controls */}
       <StudioLeftControls onOpenSetupTray={onOpenSetupTray} />
 

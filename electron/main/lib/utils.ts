@@ -4,6 +4,7 @@ import log from 'electron-log/main'
 import { app } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs/promises'
+import fsSync from 'node:fs'
 import { exportDimensions, type ResolutionKey } from '../../../shared/export-resolutions'
 
 export function getBinaryPath(name: string): string {
@@ -22,20 +23,24 @@ export function getBinaryPath(name: string): string {
 
 export function getFFmpegPath(): string {
   const name = 'ffmpeg'
+  let resolved: string
 
   if (process.platform === 'darwin') {
     const arch = process.arch // Will be 'arm64' for Apple Silicon or 'x64' for Intel
     const archSpecificName = arch === 'arm64' ? `${name}-arm64` : `${name}-x64`
     log.info(`[FFmpeg] Selecting macOS binary for ${arch} architecture: ${archSpecificName}`)
-    return getBinaryPath(archSpecificName)
+    resolved = getBinaryPath(archSpecificName)
+  } else if (process.platform === 'win32') {
+    resolved = getBinaryPath(`${name}.exe`)
+  } else {
+    // Default for Linux
+    resolved = getBinaryPath(name)
   }
 
-  if (process.platform === 'win32') {
-    return getBinaryPath(`${name}.exe`)
+  if (!app.isPackaged && !fsSync.existsSync(resolved)) {
+    return name
   }
-
-  // Default for Linux
-  return getBinaryPath(name)
+  return resolved
 }
 
 export async function ensureDirectoryExists(dirPath: string) {

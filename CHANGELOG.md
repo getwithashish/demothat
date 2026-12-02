@@ -1,3 +1,9 @@
+## [1.21.0-beta.39](https://github.com/getwithashish/DemoThat/compare/v1.21.0-beta.38...v1.21.0-beta.39) (2026-12-02)
+
+### Bug Fixes
+
+* **ci:** build AppImage and zip only for linux-arm64 to avoid x86 fpm ([fde9717](https://github.com/getwithashish/DemoThat/commit/fde971743b711d5319e18a875effecc3f935feb3))
+
 ## [1.21.0-beta.38](https://github.com/getwithashish/DemoThat/compare/v1.21.0-beta.37...v1.21.0-beta.38) (2026-12-02)
 
 ### Features

@@ -70,7 +70,7 @@ jobs:
       contents: write
     strategy:
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        os: [ubuntu-22.04, ubuntu-22.04-arm, windows-latest, windows-11-arm, macos-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -115,7 +115,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir -p binaries/linux
-          curl -L https://github.com/tamnguyenvan/screenarc-assets/releases/download/v0.0.1/ffmpeg -o binaries/linux/ffmpeg
+          if [ "${{ runner.arch }}" == "ARM64" ]; then
+            curl -L https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz -o /tmp/ffmpeg-arm64.tar.xz
+            tar -xf /tmp/ffmpeg-arm64.tar.xz -C /tmp
+            cp /tmp/ffmpeg-*-arm64-static/ffmpeg binaries/linux/ffmpeg
+            rm -rf /tmp/ffmpeg-arm64.tar.xz /tmp/ffmpeg-*-arm64-static
+          else
+            curl -L https://github.com/tamnguyenvan/screenarc-assets/releases/download/v0.0.1/ffmpeg -o binaries/linux/ffmpeg
+          fi
           chmod +x binaries/linux/ffmpeg
         shell: bash
 
@@ -123,7 +130,14 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           mkdir -p binaries/windows
-          curl -L https://github.com/tamnguyenvan/screenarc-assets/releases/download/v0.0.1/ffmpeg.exe -o binaries/windows/ffmpeg.exe
+          if [ "${{ runner.arch }}" == "ARM64" ]; then
+            curl -L https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip -o /tmp/ffmpeg-winarm64.zip
+            unzip -q /tmp/ffmpeg-winarm64.zip -d /tmp/ffmpeg-winarm64
+            cp /tmp/ffmpeg-winarm64/*/bin/ffmpeg.exe binaries/windows/ffmpeg.exe
+            rm -rf /tmp/ffmpeg-winarm64.zip /tmp/ffmpeg-winarm64
+          else
+            curl -L https://github.com/tamnguyenvan/screenarc-assets/releases/download/v0.0.1/ffmpeg.exe -o binaries/windows/ffmpeg.exe
+          fi
         shell: bash
 
       - name: Install node-gyp globally (Windows)
@@ -157,9 +171,17 @@ jobs:
           DEMOTHAT_REQUIRE_CURSOR_HELPER: '1'
         run: |
           if [ "${{ runner.os }}" == "Linux" ]; then
-            npm run dist:linux
+            if [ "${{ runner.arch }}" == "ARM64" ]; then
+              npm run dist:linux-arm64
+            else
+              npm run dist:linux
+            fi
           elif [ "${{ runner.os }}" == "Windows" ]; then
-            npm run dist:win
+            if [ "${{ runner.arch }}" == "ARM64" ]; then
+              npm run dist:win-arm64
+            else
+              npm run dist:win
+            fi
           elif [ "${{ runner.os }}" == "macOS" ]; then
             npm run dist:mac
           fi

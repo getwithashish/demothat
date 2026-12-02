@@ -1,3 +1,9 @@
+## [1.21.0-beta.38](https://github.com/getwithashish/DemoThat/compare/v1.21.0-beta.37...v1.21.0-beta.38) (2026-12-02)
+
+### Features
+
+* **ci:** add Linux and Windows ARM64 release builds ([006b100](https://github.com/getwithashish/DemoThat/commit/006b100875e8685d91421d17928e9adb15c90f20))
+
 ## [1.21.0-beta.37](https://github.com/getwithashish/DemoThat/compare/v1.21.0-beta.36...v1.21.0-beta.37) (2026-12-02)
 
 ### Features
